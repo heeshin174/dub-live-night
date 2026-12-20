@@ -44,4 +44,5 @@ The first video also downloads a speech model from Hugging Face (small 464 MB, b
 - YouTube's small m4a audio (HE-AAC) decodes 97 ms late compared with its opus audio, and the file does not say so (2 videos, 2026-12-20). `wave.js` corrects it with `DECODER_DELAY_S`, so `youtube.py` accepts only that format.
 - In fresh browser profiles, most embedded videos stopped after about 40 seconds and would not start later than that (4 of 5 videos, 2026-12-20). It went away in one browser after opening youtube.com there; the same step did not help an automated Chrome. Cause unknown.
 - `faster-whisper` 1.2.1 fails with `av` 19 (`metadata_errors`), so `requirements-listen.txt` pins 17.1.0.
+- YouTube's `getCurrentTime()` guesses up to 1 second past the last report of the player. When the video stalled just after its start, that ran up to 0.9 seconds ahead and then snapped back (2026-12-20). `player.js` guesses for 350 ms at most and never steps back.
 - If captions stop loading, update yt-dlp first.

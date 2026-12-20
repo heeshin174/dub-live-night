@@ -4,6 +4,7 @@ import * as voice from "./voice.js";
 import { STEP_MS, waveOf } from "./wave.js";
 
 const PREROLL_MS = 1500;
+const SETTLE_MS = 500;
 const START_AT = 0.2;
 const END_AT = 0.9;
 const TAIL_MS = 600;
@@ -616,10 +617,10 @@ function recordLine() {
       return stop();
     }
     if (position >= line.start - DUCK_MS) player.silence(true);
-    if (started === null && position >= line.start && player.isPlaying()) {
-      started = voice.audio.currentTime - (position - line.start) / 1000;
-    }
     reached = position - line.start;
+    if (reached >= 0 && (started === null || reached < SETTLE_MS) && player.isPlaying()) {
+      started = voice.audio.currentTime - reached / 1000;
+    }
     booth.lyric.draw(position);
     drawWave(wave, line, booth.peaks, position);
     if (reached >= total || player.hasEnded()) booth.finish();

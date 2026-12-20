@@ -3,6 +3,8 @@ import { ownPlayer } from "./ownplayer.js";
 const PLAYER_ERRORS = { 2: "bad_link", 5: "player_failed", 100: "video_unavailable", 101: "embed_blocked", 150: "embed_blocked", 153: "embed_blocked" };
 
 const SEEK_REACH_MS = 1500;
+const GUESS_MS = 350;
+const CORRECTION_MS = 1500;
 const STARTED_STATES = [1, 2, 3];
 
 let player = null;
@@ -10,7 +12,8 @@ let youtube = null;
 let wanted = null;
 let loading = null;
 let cued = null;
-let anchor = { reported: 0, wall: 0 };
+let anchor = { report: null, at: 0, wall: 0 };
+let shown = 0;
 let seek = null;
 let silent = null;
 let listener = { error() {} };
@@ -90,6 +93,8 @@ async function showYouTube(videoId) {
 export function playFrom(milliseconds, muted) {
   silent = null;
   silence(muted);
+  anchor.report = null;
+  shown = milliseconds;
   seek = { target: milliseconds, before: player.getCurrentTime() * 1000, since: performance.now() };
   if (STARTED_STATES.includes(player.getPlayerState())) {
     player.seekTo(milliseconds / 1000, true);
@@ -136,6 +141,9 @@ export function position() {
     seek = null;
   }
   const now = performance.now();
-  if (reported !== anchor.reported) anchor = { reported, wall: now };
-  return isPlaying() ? anchor.reported + now - anchor.wall : anchor.reported;
+  const report = player.playerInfo?.currentTime ?? reported;
+  if (report !== anchor.report) anchor = { report, at: reported, wall: now };
+  const guess = isPlaying() ? anchor.at + Math.min(now - anchor.wall, GUESS_MS) : anchor.at;
+  if (guess > shown || shown - guess > CORRECTION_MS) shown = guess;
+  return shown;
 }
