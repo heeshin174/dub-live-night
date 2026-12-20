@@ -29,7 +29,6 @@ PAGES = {
     "/ownplayer.js": ("ownplayer.js", "text/javascript; charset=utf-8"),
     "/wave.js": ("wave.js", "text/javascript; charset=utf-8"),
 }
-VIDEO_PATH = re.compile(rf"/api/videos/({VIDEO_ID.pattern})")
 TAKE_PATH = re.compile(rf"/api/videos/({VIDEO_ID.pattern})/takes/(\d{{1,5}})")
 AUDIO_PATH = re.compile(rf"/api/videos/({VIDEO_ID.pattern})/audio")
 WAVE_PATH = re.compile(rf"/api/videos/({VIDEO_ID.pattern})/wave")
@@ -45,6 +44,7 @@ WAVE_LIMIT = 5_000_000
 IMPORT_LOCK = threading.Lock()
 AUDIO_LOCKS = {}
 EDIT_LOCK = threading.Lock()
+FILE_LOCK = threading.Lock()
 FILE_LIMIT = 20_000_000_000
 SPARE_DISK = 1_000_000_000
 PIECE = 1 << 20
@@ -111,6 +111,7 @@ def count_lines(video):
 
 def unfinished(store, listener):
     for video_id in store.pending_ids():
+        heard = listener.progress.get(video_id)
         try:
             pending = store.load_pending(video_id)
         except FileNotFoundError:
@@ -119,8 +120,8 @@ def unfinished(store, listener):
             "id": video_id,
             "title": pending["title"],
             "source": "file",
-            "listening": listener.progress.get(video_id) or 0,
-            "error": pending.get("error"),
+            "listening": heard or 0,
+            "error": pending.get("error") or (None if video_id in listener.progress else "listen_failed"),
         }
 
 
@@ -168,7 +169,7 @@ class Handler(BaseHTTPRequestHandler):
             waiting = list(unfinished(self.store, self.listener))
             return self.send_json(200, waiting + [summary(self.store, i) for i in self.store.video_ids()])
         if self.path == "/api/listener":
-            return self.send_json(200, {"installed": installed()})
+            return self.send_json(200, {"installed": installed(), "room": shutil.disk_usage(self.store.root).free - SPARE_DISK})
         if match := MEDIA_PATH.fullmatch(self.path):
             path = self.store.media_path(match[1])
             if path:
@@ -247,11 +248,13 @@ class Handler(BaseHTTPRequestHandler):
             self.close_connection = True
             raise Refused(415, "file_unplayable")
         video_id, path = self.receive_file()
-        if self.store.load_video(video_id) is None and video_id not in self.listener.progress:
-            self.store.add_file(video_id, path, kind.lower(), title[:200])
-            self.listener.add(video_id)
-        else:
-            os.unlink(path)
+        try:
+            with FILE_LOCK:
+                if self.store.load_video(video_id) is None and video_id not in self.listener.progress:
+                    self.store.add_file(video_id, path, kind.lower(), title[:200])
+                    self.listener.add(video_id)
+        finally:
+            Path(path).unlink(missing_ok=True)
         self.send_json(200, {"id": video_id})
 
     def receive_file(self):
@@ -325,10 +328,10 @@ class Handler(BaseHTTPRequestHandler):
                 left -= len(piece)
 
     def remove_failed(self, video_id):
-        failed = [v["id"] for v in unfinished(self.store, self.listener) if v["error"]]
-        if video_id not in failed or video_id in self.listener.progress:
-            raise Refused(404, "not_found")
-        self.store.drop_video(video_id)
+        with FILE_LOCK:
+            if video_id not in self.store.pending_ids() or video_id in self.listener.progress:
+                raise Refused(404, "not_found")
+            self.store.drop_video(video_id)
         self.send_json(200, {"removed": video_id})
 
     def delete(self):
@@ -381,9 +384,9 @@ def main():
     options = parser.parse_args()
     Handler.hosts = Handler.hosts | {PORT_SUFFIX.sub("", name).lower() for name in options.allow_host}
     Handler.store = Store(options.data)
+    server = ThreadingHTTPServer((options.host, options.port), Handler)
     Handler.store.drop_unfinished()
     Handler.listener = Listener(Handler.store)
-    server = ThreadingHTTPServer((options.host, options.port), Handler)
     print(f"http://localhost:{options.port}", flush=True)
     try:
         server.serve_forever()

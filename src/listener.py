@@ -3,6 +3,7 @@ import os
 import queue
 import subprocess
 import threading
+import traceback
 from pathlib import Path
 
 from youtube import LOW_PRIORITY
@@ -29,10 +30,14 @@ class Listener:
     def work(self):
         while True:
             video_id = self.waiting.get()
-            error = self.listen(video_id)
-            if error:
-                self.store.save_pending({**self.store.load_pending(video_id), "error": error})
-            del self.progress[video_id]
+            try:
+                error = self.listen(video_id)
+                if error:
+                    self.store.save_pending({**self.store.load_pending(video_id), "error": error})
+            except Exception:
+                traceback.print_exc()
+            finally:
+                del self.progress[video_id]
 
     def listen(self, video_id):
         command = [*LOW_PRIORITY, str(PYTHON), str(PROJECT / "src" / "listen.py"), str(self.store.root.resolve()), video_id]

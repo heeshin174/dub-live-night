@@ -27,6 +27,7 @@ const MESSAGES = {
   player_failed: "YouTube stopped the player. Opening youtube.com once in this browser and reloading may help.",
   file_unplayable: "This browser cannot play that file. Use an MP4 (H.264) or WebM video.",
   file_failed: "The video file could not be played.",
+  sound_unplayable: "Browsers cannot play the sound format of this file, such as AC3 or DTS. Convert its sound to AAC first.",
   too_large: "That file is too large.",
   disk_full: "There is not enough free disk space for that file.",
   listen_missing: "Whisper is not installed yet, so the app cannot write the lines. The README says how to add it.",
@@ -226,10 +227,12 @@ function progress(done, total) {
 
 function fileButton(added) {
   const input = h("input", { type: "file", accept: "video/*,.mkv", "aria-label": "Video file", hidden: true });
+  let free = 0;
   const button = h("button", { type: "button", class: "own" }, "Or add a video file");
   button.onclick = async () => {
     try {
-      const { installed } = await api("/api/listener");
+      const { installed, room } = await api("/api/listener");
+      free = room;
       if (!installed) throw new Error("listen_missing");
       input.click();
     } catch (error) {
@@ -243,6 +246,7 @@ function fileButton(added) {
     button.disabled = true;
     button.textContent = "Adding the file…";
     try {
+      if (file.size > free) throw new Error("disk_full");
       await checkPlayable(file);
       await api(`/api/files?name=${encodeURIComponent(file.name)}`, { method: "POST", headers: { "Content-Type": "application/octet-stream" }, body: file });
       await added();
@@ -288,16 +292,27 @@ async function homeScreen(here) {
   const heading = h("h2", null, "My dubs");
   const grid = h("div", { class: "grid" });
   let timer = null;
+  let cards = new Map();
   const list = (items) => {
     clearTimeout(timer);
     heading.hidden = !items.length;
-    grid.replaceChildren(...items.map((item) => videoCard(item, refresh)));
+    const next = new Map(items.map((item) => {
+      const key = JSON.stringify(item);
+      return [key, cards.get(key) ?? videoCard(item, refresh)];
+    }));
+    for (const [key, card] of cards) if (!next.has(key)) card.remove();
+    cards = next;
+    [...cards.values()].forEach((card, i) => {
+      if (grid.children[i] !== card) grid.insertBefore(card, grid.children[i] ?? null);
+    });
     if (items.some((item) => "listening" in item && !item.error)) timer = setTimeout(refresh, LISTEN_CHECK_MS);
   };
   const refresh = async () => {
     if (here !== visit) return;
     const items = await api("/api/videos").catch(report);
-    if (here === visit && items) list(items);
+    if (here !== visit) return;
+    if (items) list(items);
+    else timer = setTimeout(refresh, LISTEN_CHECK_MS);
   };
   list(videos);
   screen.replaceChildren(
@@ -428,13 +443,23 @@ function drawWave(canvas, line, peaks, position) {
 }
 
 function correctLine(line) {
-  if (booth.phase !== "idle") return;
+  if (booth.phase !== "idle" || booth.correcting) return;
   stop();
+  const usual = keys;
+  keys = { o: hearOriginal };
+  booth.correcting = true;
+  setPhase("idle");
   const here = visit;
   const shown = booth.lyric.el;
   const text = h("input", { type: "text", value: line.text, maxLength: 500, required: true, "aria-label": "Text of the line", autocomplete: "off" });
   const save = h("button", { type: "submit", class: "gold" }, "Save");
-  const close = () => form.replaceWith(shown);
+  const close = () => {
+    stop();
+    form.replaceWith(shown);
+    keys = usual;
+    booth.correcting = false;
+    setPhase("idle");
+  };
   const form = h("form", { class: "lyric correction" }, text, save, h("button", { type: "button", onclick: close }, "Cancel"));
   text.onkeydown = (event) => { if (event.key === "Escape") close(); };
   form.onsubmit = async (event) => {
@@ -505,9 +530,9 @@ function setPhase(phase) {
   const saving = phase === "saving";
   booth.record.textContent = recording ? "■ Stop" : saving ? "Saving…" : phase === "opening" ? "Allow the mic…" : dubbed(booth.line) ? "↺ Retake" : "● Record";
   const opening = phase === "opening";
-  booth.record.disabled = saving || opening;
+  booth.record.disabled = saving || opening || Boolean(booth.correcting);
   booth.original.disabled = recording || saving || opening;
-  booth.mine.disabled = recording || saving || opening || !dubbed(booth.line);
+  booth.mine.disabled = recording || saving || opening || Boolean(booth.correcting) || !dubbed(booth.line);
   $("frame").className = recording ? "live" : "";
   if (phase === "idle") {
     booth.lyric.draw(0);

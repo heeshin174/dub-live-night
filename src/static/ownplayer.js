@@ -4,6 +4,9 @@ const PAUSED = 2;
 const LOADING = 3;
 
 export function ownPlayer(element, onError) {
+  const playVideo = () => {
+    element.play().catch((error) => { if (error.name !== "AbortError") onError("file_failed"); });
+  };
   return {
     getCurrentTime: () => element.currentTime,
     getPlayerState() {
@@ -14,8 +17,10 @@ export function ownPlayer(element, onError) {
     mute() { element.muted = true; },
     unMute() { element.muted = false; },
     seekTo(seconds) { element.currentTime = seconds; },
-    playVideo() {
-      element.play().catch((error) => { if (error.name !== "AbortError") onError("file_failed"); });
+    playVideo,
+    loadVideoById({ startSeconds }) {
+      element.currentTime = startSeconds;
+      playVideo();
     },
     pauseVideo() { element.pause(); },
   };

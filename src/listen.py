@@ -6,7 +6,7 @@ from pathlib import Path
 
 import av
 import numpy
-from faster_whisper import WhisperModel, decode_audio
+from faster_whisper import WhisperModel
 
 from scenes import SENTENCE_END, WORD_MAX_MS, build_lines, build_scenes
 from store import WAVE_STEP_MS, Store
@@ -14,33 +14,75 @@ from store import WAVE_STEP_MS, Store
 RATE = 16000
 ACCURATE_UP_TO_MS = 10 * 60_000
 STRETCHED_MS = 1500
+DRIFT = RATE // 20
+PIECE_S = 300
+CUT_REACH_S = 60
+PAUSE_SLOTS = 25
+BROWSER_SOUND = {"aac", "mp3", "mp3float", "opus", "libopus", "vorbis", "libvorbis", "flac"}
+
+
+class UnplayableSound(Exception):
+    pass
 
 
 def tell(**message):
     print(json.dumps(message), flush=True)
 
 
-def measure(path):
+def read_sound(path):
     with av.open(str(path)) as container:
         if not container.streams.audio:
             return None, 0
-        sound = container.streams.audio[0]
+        stream = container.streams.audio[0]
+        codec = stream.codec_context.name
+        if codec not in BROWSER_SOUND and not codec.startswith("pcm_"):
+            raise UnplayableSound(codec)
         begins = (container.start_time or 0) / av.time_base
-        late = float((sound.start_time or 0) * sound.time_base) - begins
-        return round(container.duration / av.time_base * 1000), max(0, late)
+        pieces, end = [], 0
+        resampler = av.AudioResampler(format="s16", layout="mono", rate=RATE)
+        for packet in container.demux(stream):
+            try:
+                frames = packet.decode()
+            except av.error.InvalidDataError:
+                continue
+            for frame in frames:
+                at = end if frame.time is None else round((frame.time - begins) * RATE)
+                if abs(at - end) < DRIFT:
+                    at = end
+                for part in resampler.resample(frame):
+                    samples = part.to_ndarray()[0]
+                    pieces.append((max(0, at), samples))
+                    at += len(samples)
+                end = at
+        length = end if container.duration is None else round(container.duration / av.time_base * RATE)
+    sound = numpy.zeros(max(0, length), dtype=numpy.int16)
+    for at, samples in pieces:
+        room = sound[at : at + len(samples)]
+        room[:] = samples[: len(room)]
+    return sound, round(length / RATE * 1000)
 
 
-def wave_of(audio, duration):
+def wave_of(sound):
     size = RATE * WAVE_STEP_MS // 1000
-    slots = -(-duration // WAVE_STEP_MS)
-    padded = numpy.zeros(slots * size, dtype=numpy.float32)
-    padded[: len(audio)] = audio[: len(padded)]
-    peaks = numpy.abs(padded.reshape(slots, size)).max(axis=1)
-    return numpy.minimum(255, numpy.round(peaks * 255)).astype(numpy.uint8).tobytes()
+    padded = numpy.pad(sound, (0, -len(sound) % size)).reshape(-1, size)
+    peaks = numpy.maximum(padded.max(axis=1).astype(int), -padded.min(axis=1).astype(int))
+    return numpy.minimum(255, peaks * 255 // 32767).astype(numpy.uint8).tobytes()
 
 
-def to_word(word):
-    start, end = round(word.start * 1000), round(word.end * 1000)
+def quiet_cuts(wave, length):
+    size = RATE * WAVE_STEP_MS // 1000
+    loudness = numpy.frombuffer(wave, dtype=numpy.uint8).astype(int)
+    cuts = [0]
+    while length - cuts[-1] > PIECE_S * RATE:
+        last = (cuts[-1] + PIECE_S * RATE) // size
+        first = last - CUT_REACH_S * RATE // size
+        pause = numpy.convolve(loudness[first:last], numpy.ones(PAUSE_SLOTS), "valid")
+        cuts.append((first + int(pause.argmin()) + PAUSE_SLOTS // 2) * size)
+    return [*cuts, length]
+
+
+def to_word(word, offset):
+    start, end = round((offset + word.start) * 1000), round((offset + word.end) * 1000)
     if end - start > STRETCHED_MS:
         if SENTENCE_END.search(word.word):
             end = start + WORD_MAX_MS
@@ -58,21 +100,28 @@ def main():
     threading.Thread(target=leave_with_server, daemon=True).start()
     store, video_id = Store(Path(sys.argv[1])), sys.argv[2]
     path = store.media_path(video_id)
-    duration, late = measure(path)
+    try:
+        sound, duration = read_sound(path)
+    except UnplayableSound:
+        return tell(error="sound_unplayable")
     if not duration:
         return tell(error="no_speech")
-    sound = decode_audio(str(path), sampling_rate=RATE)
-    audio = numpy.concatenate([numpy.zeros(round(late * RATE), dtype=numpy.float32), sound])
+    wave = wave_of(sound)
+    cuts = quiet_cuts(wave, len(sound))
     model = WhisperModel("small" if duration <= ACCURATE_UP_TO_MS else "base", device="cpu", compute_type="int8")
     tell(progress=0)
-    segments, _ = model.transcribe(audio, beam_size=1, word_timestamps=True, vad_filter=True)
-    words = []
-    for segment in segments:
-        words += [to_word(word) for word in segment.words if word.word.strip()]
-        tell(progress=min(1, segment.end * 1000 / duration))
+    words, language = [], None
+    for first, last in zip(cuts, cuts[1:]):
+        piece = sound[first:last].astype(numpy.float32) / 32768
+        segments, info = model.transcribe(piece, language=language, beam_size=1, word_timestamps=True, vad_filter=True)
+        for segment in segments:
+            words += [to_word(word, first / RATE) for word in segment.words if word.word.strip()]
+            tell(progress=min(1, (first / RATE + segment.end) * 1000 / duration))
+        language = language or (info.language if words else None)
+        tell(progress=last / len(sound))
     if not words:
         return tell(error="no_speech")
-    store.save_wave(video_id, wave_of(audio, duration))
+    store.save_wave(video_id, wave)
     title = store.load_pending(video_id)["title"]
     store.save_video({
         "id": video_id, "source": "file", "title": title, "duration": duration,

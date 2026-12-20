@@ -30,14 +30,19 @@ class Store:
     def add_file(self, video_id, name, kind, title):
         folder = self.root / video_id
         folder.mkdir(exist_ok=True)
-        os.replace(name, folder / f"media.{kind}")
         self.save_pending({"id": video_id, "title": title})
+        for earlier in folder.glob("media.*"):
+            earlier.unlink()
+        os.replace(name, folder / f"media.{kind}")
 
     def pending_ids(self):
         return sorted(f.parent.name for f in self.root.glob("*/pending.json") if not (f.parent / "video.json").exists())
 
     def load_pending(self, video_id):
-        return json.loads((self.root / video_id / "pending.json").read_text(encoding="utf-8"))
+        try:
+            return json.loads((self.root / video_id / "pending.json").read_text(encoding="utf-8"))
+        except ValueError:
+            return {"id": video_id, "title": video_id, "error": "data_corrupt"}
 
     def save_pending(self, pending):
         write_atomically(self.root / pending["id"] / "pending.json", json.dumps(pending, ensure_ascii=False).encode())
