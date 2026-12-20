@@ -430,7 +430,7 @@ function drawWave(canvas, line, peaks, position) {
   const pen = canvas.getContext("2d");
   const spoken = line.end - line.start;
   const x = (elapsed) => {
-    if (elapsed < 0) return width * START_AT * (1 + elapsed / PREROLL_MS);
+    if (elapsed <= 0) return width * START_AT * (1 + elapsed / PREROLL_MS);
     if (elapsed < spoken) return width * (START_AT + ((END_AT - START_AT) * elapsed) / spoken);
     return width * (END_AT + ((1 - END_AT) * (elapsed - spoken)) / TAIL_MS);
   };
@@ -443,7 +443,7 @@ function drawWave(canvas, line, peaks, position) {
   }
   pen.globalAlpha = 1;
   pen.fillStyle = "#ffffff";
-  for (const mark of [0, spoken]) pen.fillRect(x(mark), 0, 2 * devicePixelRatio, height);
+  for (const mark of [START_AT, END_AT]) pen.fillRect(mark * width, 0, 2 * devicePixelRatio, height);
   if (position === null) return;
   pen.fillStyle = "#ff2e55";
   pen.fillRect(x(position - line.start), 0, 3 * devicePixelRatio, height);
