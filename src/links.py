@@ -1,0 +1,57 @@
+import base64
+import hashlib
+import json
+import tempfile
+from pathlib import Path
+from urllib.parse import urlsplit
+
+from youtube import FETCH_TIMEOUT_S, LOW_PRIORITY, ImportRefused, run_yt_dlp
+
+DOWNLOAD_TIMEOUT_S = 3600
+WHOLE_FILE = "[protocol^=http][protocol!*=dash]"
+PLAYABLE = f"b[ext=mp4][vcodec^=?avc1]{WHOLE_FILE}/b[ext=webm]{WHOLE_FILE}"
+REFUSALS = {"youtube_unreachable": "site_unreachable", "video_unavailable": "link_unavailable"}
+
+
+def address_of(link):
+    link = link.strip()
+    address = link if "://" in link else f"https://{link}"
+    parts = urlsplit(address)
+    if parts.scheme not in ("http", "https") or "." not in (parts.hostname or "") or any(c.isspace() for c in link):
+        raise ImportRefused("bad_link")
+    return address
+
+
+def ask(url, timeout, *options, launcher=()):
+    try:
+        return run_yt_dlp(url, timeout, *options, launcher=launcher)
+    except ImportRefused as refusal:
+        raise ImportRefused(REFUSALS.get(refusal.code, refusal.code))
+
+
+def fetch_link_info(link):
+    info = json.loads(ask(address_of(link), FETCH_TIMEOUT_S, "-J", "-f", PLAYABLE))
+    if info.get("_type", "video") != "video":
+        raise ImportRefused("link_unavailable")
+    if info.get("is_live") or info.get("live_status") in ("is_live", "is_upcoming"):
+        raise ImportRefused("live_video")
+    return info
+
+
+def link_id(info):
+    key = f"{info['extractor_key']}:{info['id']}".encode()
+    return base64.urlsafe_b64encode(hashlib.sha256(key).digest())[:11].decode()
+
+
+def download(info, path, limit):
+    with tempfile.TemporaryDirectory() as folder:
+        saved = Path(folder) / "info.json"
+        saved.write_text(json.dumps(info))
+        ask(
+            info["webpage_url"], DOWNLOAD_TIMEOUT_S, "--load-info-json", str(saved), "-f", PLAYABLE,
+            "--no-progress", "--no-part", "--force-overwrites", "--max-filesize", str(limit), "-o", path,
+            launcher=LOW_PRIORITY,
+        )
+    if not Path(path).stat().st_size:
+        raise ImportRefused("too_large")
+    return info["ext"]

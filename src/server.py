@@ -12,6 +12,7 @@ from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 from urllib.parse import parse_qs, urlsplit
 
+from links import download, fetch_link_info, link_id
 from listener import Listener, installed
 from scenes import build_lines, build_scenes, parse_words, spread
 from store import WAVE_STEP_MS, CorruptVideo, Store
@@ -58,8 +59,10 @@ class Refused(Exception):
         self.body = {"error": code, **details}
 
 
-def import_video(store, link, language):
+def import_video(store, listener, link, language):
     video_id = video_id_from(link)
+    if video_id is None:
+        return import_link(store, listener, link)
     with IMPORT_LOCK:
         if store.load_video(video_id) is None:
             info = fetch_info(video_id)
@@ -72,6 +75,28 @@ def import_video(store, link, language):
                 "duration": round(info["duration"] * 1000),
                 "scenes": build_scenes(lines, info.get("chapters") or []),
             })
+    return video_id
+
+
+def import_link(store, listener, link):
+    if not installed():
+        raise ImportRefused("listen_missing")
+    info = fetch_link_info(link)
+    video_id = link_id(info)
+    with IMPORT_LOCK:
+        if store.load_video(video_id) is None and video_id not in listener.progress:
+            room = min(FILE_LIMIT, shutil.disk_usage(store.root).free - SPARE_DISK)
+            if room <= 0:
+                raise ImportRefused("disk_full")
+            file, path = store.unfinished_file()
+            file.close()
+            try:
+                kind = download(info, path, room)
+                with FILE_LOCK:
+                    store.add_file(video_id, path, kind, info["title"][:200])
+                    listener.add(video_id)
+            finally:
+                Path(path).unlink(missing_ok=True)
     return video_id
 
 
@@ -211,7 +236,8 @@ class Handler(BaseHTTPRequestHandler):
             raise Refused(400, "bad_request")
         if not isinstance(link, str) or not isinstance(language, (str, type(None))):
             raise Refused(400, "bad_request")
-        self.send_json(200, {"id": import_video(self.store, link, language)})
+        video_id = import_video(self.store, self.listener, link, language)
+        self.send_json(200, {"id": video_id, "ready": self.store.load_video(video_id) is not None})
 
     def put(self):
         if match := WAVE_PATH.fullmatch(self.path):
