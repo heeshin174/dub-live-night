@@ -54,6 +54,9 @@ class ServerTest(unittest.TestCase):
         for _ in range(2):
             self.assertTrue(self.send(ask, b"{}").endswith(b"sound"))
         self.assertEqual(log.read_text(), "run\n")
+        self.send(f"DELETE /api/videos/{VIDEO}/audio HTTP/1.1\r\nHost: localhost")
+        self.send(ask, b"{}")
+        self.assertEqual(log.read_text(), "run\nrun\n")
 
     def test_foreign_host_is_refused(self):
         self.assertIn(b" 403 ", self.send("GET /api/videos HTTP/1.1\r\nHost: evil.example"))

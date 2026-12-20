@@ -35,6 +35,9 @@ class Store:
 
     def save_wave(self, video_id, wave):
         write_atomically(self.wave_path(video_id), wave)
+        self.drop_audio(video_id)
+
+    def drop_audio(self, video_id):
         self.audio_path(video_id).unlink(missing_ok=True)
 
     def audio_path(self, video_id):

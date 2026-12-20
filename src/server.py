@@ -32,7 +32,7 @@ TAKE_LIMIT = 5_000_000
 WAVE_LIMIT = 5_000_000
 WAVE_STEP_MS = 20
 IMPORT_LOCK = threading.Lock()
-AUDIO_LOCK = threading.Lock()
+AUDIO_LOCKS = {}
 
 
 class Refused(Exception):
@@ -59,8 +59,12 @@ def import_video(store, link, language):
     return video_id
 
 
+def audio_lock(video_id):
+    return AUDIO_LOCKS.setdefault(video_id, threading.Lock())
+
+
 def original_audio(store, video_id):
-    with AUDIO_LOCK:
+    with audio_lock(video_id):
         if store.wave_path(video_id).exists():
             raise Refused(409, "wave_ready")
         path = store.audio_path(video_id)
@@ -100,6 +104,9 @@ class Handler(BaseHTTPRequestHandler):
 
     def do_PUT(self):
         self.answer(self.put)
+
+    def do_DELETE(self):
+        self.answer(self.delete)
 
     def answer(self, action):
         try:
@@ -167,7 +174,8 @@ class Handler(BaseHTTPRequestHandler):
             wave = self.read_body(WAVE_LIMIT)
             if len(wave) != math.ceil(self.require_video(match[1])["duration"] / WAVE_STEP_MS):
                 raise Refused(400, "bad_request")
-            self.store.save_wave(match[1], wave)
+            with audio_lock(match[1]):
+                self.store.save_wave(match[1], wave)
             return self.send_json(200, {"wave": True})
         match = TAKE_PATH.fullmatch(self.path)
         if not match:
@@ -180,6 +188,15 @@ class Handler(BaseHTTPRequestHandler):
             raise Refused(400, "wav_required")
         self.store.save_take(match[1], line, audio)
         self.send_json(200, {"line": line})
+
+    def delete(self):
+        match = AUDIO_PATH.fullmatch(self.path)
+        if not match:
+            raise Refused(404, "not_found")
+        self.require_video(match[1])
+        with audio_lock(match[1]):
+            self.store.drop_audio(match[1])
+        self.send_json(200, {"audio": False})
 
     def require_video(self, video_id):
         video = self.store.load_video(video_id)

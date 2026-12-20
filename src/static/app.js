@@ -533,6 +533,7 @@ async function saveTake(line, samples, previous) {
     report(error);
   }
   mine.saving = null;
+  mine.phase = "idle";
   if (dub.takes !== takes) return;
   if (booth !== mine) {
     if (booth.phase === "idle") setPhase("idle");
@@ -640,7 +641,11 @@ async function makeWave(id, duration, signal) {
   const response = await reach(`/api/videos/${id}/audio`, { method: "POST", headers: { "Content-Type": "application/json" }, body: "{}", signal });
   if (response.status === 409) return savedWave(id);
   if (!response.ok) throw new Error((await response.json()).error);
-  const wave = await waveOf(await response.arrayBuffer(), duration, () => quiet(signal));
+  const audio = await response.arrayBuffer();
+  const wave = await waveOf(audio, duration, () => quiet(signal)).catch(async (error) => {
+    if (!signal.aborted) await reach(`/api/videos/${id}/audio`, { method: "DELETE" });
+    throw error;
+  });
   await api(`/api/videos/${id}/wave`, { method: "PUT", body: wave });
   return wave;
 }

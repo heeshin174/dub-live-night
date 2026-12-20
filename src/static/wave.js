@@ -1,6 +1,5 @@
 export const STEP_MS = 20;
 const RATE = 8000;
-const FRAGMENTS_AT_ONCE = 1;
 const DECODER_DELAY_S = 0.097;
 
 function boxes(view, from, to) {
@@ -39,9 +38,9 @@ export async function waveOf(file, duration, turn) {
   const context = new OfflineAudioContext(1, 1, RATE);
   const wave = new Uint8Array(Math.ceil(duration / STEP_MS));
   const size = (RATE * STEP_MS) / 1000;
-  for (let i = 0; i < fragments.length; i += FRAGMENTS_AT_ONCE) {
+  for (let i = 0; i < fragments.length; i += 1) {
     await turn();
-    const end = fragments[i + FRAGMENTS_AT_ONCE]?.start ?? file.byteLength;
+    const end = fragments[i + 1]?.start ?? file.byteLength;
     const piece = await new Blob([file.slice(0, moov.end), file.slice(fragments[i].start, end)]).arrayBuffer();
     const samples = (await context.decodeAudioData(piece)).getChannelData(0);
     const first = Math.round((startOf(view, fragments[i]) / timescale - DECODER_DELAY_S) * RATE);
