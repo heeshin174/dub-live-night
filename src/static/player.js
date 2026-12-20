@@ -5,6 +5,7 @@ const PLAYER_ERRORS = { 2: "bad_link", 5: "player_failed", 100: "video_unavailab
 const SEEK_REACH_MS = 1500;
 const GUESS_MS = 350;
 const CORRECTION_MS = 400;
+const LATE_REPORT_MS = 1000;
 const STARTED_STATES = [1, 2, 3];
 
 let player = null;
@@ -12,7 +13,7 @@ let youtube = null;
 let wanted = null;
 let loading = null;
 let cued = null;
-let anchor = { report: null, at: 0, wall: 0 };
+let anchor = { report: null, wall: 0 };
 let shown = 0;
 let seek = null;
 let silent = null;
@@ -99,7 +100,7 @@ export function playFrom(milliseconds, muted) {
   silence(muted);
   anchor.report = null;
   shown = milliseconds;
-  seek = { target: milliseconds, before: lastReport(), since: performance.now() };
+  seek = { target: milliseconds, before: lastReport(), since: performance.now(), left: !isPlaying() };
   if (STARTED_STATES.includes(player.getPlayerState())) {
     player.seekTo(milliseconds / 1000, true);
     player.playVideo();
@@ -139,15 +140,18 @@ export function position() {
   const report = lastReport();
   if (seek) {
     const ahead = report - seek.target;
-    const near = ahead > -SEEK_REACH_MS && ahead < SEEK_REACH_MS + performance.now() - seek.since;
-    const arrived = isPlaying() && report !== seek.before && near;
+    const passed = performance.now() - seek.since;
+    if (!isPlaying()) seek.left = true;
+    const near = ahead > -SEEK_REACH_MS && ahead < SEEK_REACH_MS + passed;
+    const late = !seek.left && report > seek.before && passed < LATE_REPORT_MS;
+    const arrived = isPlaying() && report !== seek.before && near && !late;
     if (!arrived) return seek.target;
     seek = null;
   }
   const now = performance.now();
-  if (report !== anchor.report) anchor = { report, at: player.getCurrentTime() * 1000, wall: now };
+  if (report !== anchor.report) anchor = { report, wall: now };
   if (!isPlaying()) anchor.wall = now;
-  const guess = anchor.at + Math.min(now - anchor.wall, GUESS_MS);
+  const guess = report + Math.min(now - anchor.wall, GUESS_MS);
   if (guess > shown || shown - guess > CORRECTION_MS) shown = guess;
   return shown;
 }
