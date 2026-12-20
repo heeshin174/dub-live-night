@@ -1,4 +1,5 @@
 import json
+import os
 import socket
 import sys
 import tempfile
@@ -6,6 +7,7 @@ import threading
 import unittest
 from http.server import ThreadingHTTPServer
 from pathlib import Path
+from unittest.mock import patch
 
 sys.path.insert(0, str(Path(__file__).resolve().parent.parent / "src"))
 
@@ -41,13 +43,17 @@ class ServerTest(unittest.TestCase):
         self.assertNotIn(b" 200 ", self.put(TAKE[:500], len(TAKE)))
         self.assertEqual(self.store.take_path(VIDEO, 0).read_bytes(), TAKE)
 
-    def test_wave_must_match_the_video_length(self):
-        def put_wave(size):
-            return self.send(f"PUT /api/videos/{VIDEO}/wave HTTP/1.1\r\nHost: localhost\r\nContent-Length: {size}", b"w" * size)
-
-        self.assertIn(b" 200 ", put_wave(50))
-        self.assertIn(b" 400 ", put_wave(49))
-        self.assertTrue(self.send(f"GET /api/videos/{VIDEO}/wave HTTP/1.1\r\nHost: localhost").endswith(b"\r\n\r\n" + b"w" * 50))
+    def test_asking_again_for_the_audio_does_not_download_it_again(self):
+        tools = Path(self.enterContext(tempfile.TemporaryDirectory()))
+        log = tools / "log"
+        tool = tools / "yt-dlp"
+        tool.write_text(f'#!/bin/sh\necho run >> "{log}"\nwhile [ "$1" != -o ]; do shift; done\nprintf sound > "$2"\n')
+        tool.chmod(0o755)
+        self.enterContext(patch.dict(os.environ, {"PATH": f"{tools}:{os.environ['PATH']}"}))
+        ask = f"POST /api/videos/{VIDEO}/audio HTTP/1.1\r\nHost: localhost\r\nContent-Type: application/json\r\nContent-Length: 2"
+        for _ in range(2):
+            self.assertTrue(self.send(ask, b"{}").endswith(b"sound"))
+        self.assertEqual(log.read_text(), "run\n")
 
     def test_foreign_host_is_refused(self):
         self.assertIn(b" 403 ", self.send("GET /api/videos HTTP/1.1\r\nHost: evil.example"))

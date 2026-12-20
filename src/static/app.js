@@ -53,6 +53,7 @@ const dubs = new Map();
 let activity = null;
 let booth = null;
 const waves = new Map();
+let waveJob = null;
 let keys = {};
 let noticeTimer = 0;
 let visit = 0;
@@ -317,11 +318,11 @@ function peaksOf(samples, count) {
 function drawOriginal(pen, line, x, busy) {
   const { width, height } = pen.canvas;
   const wave = waves.get(video.id);
-  if (wave === null && !busy) {
+  if (!wave && !busy) {
     pen.fillStyle = "#a6abdc";
     pen.font = `${13 * devicePixelRatio}px sans-serif`;
     pen.textAlign = "center";
-    pen.fillText("Getting the wave of the original…", (x(0) + width) / 2, height / 2 + 4 * devicePixelRatio);
+    pen.fillText(wave === null ? "Getting the wave of the original…" : "No wave of the original", (x(0) + width) / 2, height / 2 + 4 * devicePixelRatio);
   }
   if (!wave) return;
   const first = Math.max(0, Math.floor((line.start - PREROLL_MS) / STEP_MS));
@@ -612,14 +613,18 @@ async function openVideo(id, here) {
 }
 
 async function loadWave({ id, duration, wave: saved }) {
-  if (waves.has(id)) return;
+  waveJob?.abort();
+  if (waves.get(id)) return;
+  const job = new AbortController();
+  waveJob = job;
   waves.set(id, null);
   try {
-    waves.set(id, saved ? await savedWave(id) : await makeWave(id, duration));
+    waves.set(id, saved ? await savedWave(id) : await makeWave(id, duration, job.signal));
   } catch (error) {
-    waves.delete(id);
+    if (job.signal.aborted) return;
+    waves.set(id, false);
     console.warn(error);
-    if (video.id === id) notify("wave_failed");
+    notify("wave_failed");
   }
   if (video.id === id && booth?.phase === "idle") setPhase("idle");
 }
@@ -630,16 +635,18 @@ async function savedWave(id) {
   return new Uint8Array(await response.arrayBuffer());
 }
 
-async function makeWave(id, duration) {
-  const response = await reach(`/api/videos/${id}/audio`, { method: "POST", headers: { "Content-Type": "application/json" }, body: "{}" });
+async function makeWave(id, duration, signal) {
+  const response = await reach(`/api/videos/${id}/audio`, { method: "POST", headers: { "Content-Type": "application/json" }, body: "{}", signal });
+  if (response.status === 409) return savedWave(id);
   if (!response.ok) throw new Error((await response.json()).error);
-  const wave = await waveOf(await response.arrayBuffer(), duration, notRecording);
+  const wave = await waveOf(await response.arrayBuffer(), duration, () => notRecording(signal));
   await api(`/api/videos/${id}/wave`, { method: "PUT", body: wave });
   return wave;
 }
 
-async function notRecording() {
+async function notRecording(signal) {
   while (booth?.phase === "recording") await new Promise((resolve) => setTimeout(resolve, 200));
+  signal.throwIfAborted();
 }
 
 async function route() {

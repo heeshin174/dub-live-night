@@ -59,6 +59,16 @@ def import_video(store, link, language):
     return video_id
 
 
+def original_audio(store, video_id):
+    with AUDIO_LOCK:
+        if store.wave_path(video_id).exists():
+            raise Refused(409, "wave_ready")
+        path = store.audio_path(video_id)
+        if not path.exists():
+            store.save_audio(video_id, fetch_audio(video_id))
+        return path.read_bytes()
+
+
 def summary(store, video_id):
     try:
         video = store.load_video(video_id)
@@ -142,9 +152,7 @@ class Handler(BaseHTTPRequestHandler):
         body = self.read_body(LINK_LIMIT)
         if match:
             self.require_video(match[1])
-            with AUDIO_LOCK:
-                audio = fetch_audio(match[1])
-            return self.send_body(200, "audio/mp4", audio)
+            return self.send_body(200, "audio/mp4", original_audio(self.store, match[1]))
         try:
             request = json.loads(body)
             link, language = request["link"], request.get("language")

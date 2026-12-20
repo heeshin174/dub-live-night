@@ -35,6 +35,13 @@ class Store:
 
     def save_wave(self, video_id, wave):
         write_atomically(self.wave_path(video_id), wave)
+        self.audio_path(video_id).unlink(missing_ok=True)
+
+    def audio_path(self, video_id):
+        return self.root / video_id / "audio.m4a"
+
+    def save_audio(self, video_id, audio):
+        write_atomically(self.audio_path(video_id), audio)
 
     def take_numbers(self, video_id):
         return sorted(int(f.stem) for f in (self.root / video_id / "takes").glob("*.wav"))
