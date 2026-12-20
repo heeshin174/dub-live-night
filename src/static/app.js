@@ -1,0 +1,624 @@
+import * as player from "./player.js";
+import * as voice from "./voice.js";
+
+const PREROLL_MS = 1500;
+const TAIL_MS = 600;
+const DUCK_MS = 120;
+const CUE_MS = 500;
+const SLOW_START_MS = 12000;
+const LEAD_MS = 800;
+const PREFETCH_MS = 20000;
+const STALL_MS = 250;
+const MESSAGES = {
+  bad_link: "That is not a YouTube video link.",
+  video_unavailable: "YouTube does not offer this video. It may be private, removed or age-restricted.",
+  embed_blocked: "The owner does not allow this video to play outside YouTube. Try another one.",
+  live_video: "Live videos have no finished captions. Try again after the stream is processed.",
+  no_captions: "This video has no captions, so it cannot be split into lines.",
+  choose_language: "Choose the language spoken in the video.",
+  youtube_unreachable: "Could not reach YouTube. Check the connection and try again.",
+  yt_dlp_missing: "yt-dlp is not installed on the server.",
+  player_failed: "YouTube stopped the player. Opening youtube.com once in this browser and reloading may help.",
+  data_corrupt: "The saved file of this video is damaged.",
+  insecure_page: "The browser only allows the microphone on localhost or HTTPS.",
+  server_unreachable: "Could not reach the app server. Check that it is still running.",
+  take_missing: "A saved take could not be loaded.",
+  NotAllowedError: "Microphone access is blocked. Allow it in the browser and try again.",
+  NotFoundError: "No microphone found.",
+  stalled: "The video or the sound device paused while recording. Try the line again.",
+  paused: "The video was paused, so the recording was cancelled. Try the line again.",
+  left: "You left the line, so the recording was cancelled.",
+  hidden: "The tab was hidden, so the recording was cancelled.",
+  NotReadableError: "The microphone is in use by another app or not responding.",
+  AbortError: "The microphone could not be started. Try again.",
+  not_started: "The video has not started yet. An ad may be playing. If nothing happens, press Stop and reload the page.",
+  too_early: "Stopped before your line began. Nothing was recorded.",
+  silent_input: "Nothing arrived from the microphone. Try the line again.",
+};
+
+const $ = (id) => document.getElementById(id);
+const screen = $("screen");
+const controls = $("controls");
+
+let video = null;
+let lines = [];
+let takes = new Set();
+let buffers = new Map();
+const dubs = new Map();
+let activity = null;
+let booth = null;
+let keys = {};
+let noticeTimer = 0;
+let visit = 0;
+
+function h(tag, props, ...children) {
+  const el = document.createElement(tag);
+  for (const [key, value] of Object.entries(props ?? {})) {
+    if (key === "class") el.className = value;
+    else if (key === "style") Object.entries(value).forEach(([name, v]) => el.style.setProperty(name, v));
+    else if (key in el) el[key] = value;
+    else el.setAttribute(key, value);
+  }
+  el.append(...children.filter((child) => child !== null));
+  return el;
+}
+
+function clock(milliseconds) {
+  const seconds = Math.max(0, Math.floor(milliseconds / 1000));
+  return `${Math.floor(seconds / 60)}:${String(seconds % 60).padStart(2, "0")}`;
+}
+
+function notify(code) {
+  $("notice").textContent = MESSAGES[code] ?? "Something went wrong. Check the server log.";
+  $("notice").hidden = false;
+  clearTimeout(noticeTimer);
+  noticeTimer = setTimeout(() => { $("notice").hidden = true; }, 7000);
+}
+
+function report(error) {
+  console.warn(error);
+  notify(error.message in MESSAGES ? error.message : error.name);
+}
+
+async function reach(path, options) {
+  try {
+    return await fetch(path, options);
+  } catch {
+    throw new Error("server_unreachable");
+  }
+}
+
+async function api(path, options) {
+  const response = await reach(path, options);
+  const body = await response.json();
+  if (!response.ok) throw Object.assign(new Error(body.error), { body });
+  return body;
+}
+
+function stop() {
+  const ending = activity;
+  activity = null;
+  ending?.end();
+}
+
+function start(from, step, end) {
+  stop();
+  player.playFrom(from);
+  const mine = { end: () => { mine.over = true; player.pause(); end(); } };
+  activity = mine;
+  let slowAt = performance.now() + SLOW_START_MS;
+  const tick = () => {
+    if (mine.over) return;
+    if (player.isSeeking() && performance.now() > slowAt) {
+      notify("not_started");
+      slowAt = Infinity;
+    }
+    step(player.position());
+    requestAnimationFrame(tick);
+  };
+  requestAnimationFrame(tick);
+}
+
+function dubbed(line) {
+  return takes.has(line.number);
+}
+
+async function loadBuffer(line) {
+  const store = buffers;
+  if (!store.has(line.number)) {
+    const pending = reach(`/api/videos/${video.id}/takes/${line.number}`).then((response) => {
+      if (!response.ok) throw new Error("take_missing");
+      return response.arrayBuffer();
+    }).then((data) => voice.audio.decodeAudioData(data).catch(() => { throw new Error("take_missing"); }));
+    store.set(line.number, pending);
+    pending.then((buffer) => { if (store.get(line.number) === pending) store.set(line.number, buffer); }).catch((error) => {
+      store.delete(line.number);
+      report(error);
+    });
+  }
+  return store.get(line.number);
+}
+
+function prefetch(position) {
+  for (const line of lines) {
+    const near = line.end > position - PREFETCH_MS && line.start < position + PREFETCH_MS;
+    if (near && dubbed(line)) loadBuffer(line).catch(() => {});
+    if (!near) buffers.delete(line.number);
+  }
+}
+
+async function playDub(from, to, onFrame, onEnd) {
+  stop();
+  const opening = { end: onEnd };
+  activity = opening;
+  await voice.audio.resume();
+  if (activity === opening) {
+    prefetch(from);
+    await Promise.allSettled(lines.filter((l) => dubbed(l) && l.end > from && l.start < from + PREFETCH_MS).map(loadBuffer));
+  }
+  if (activity !== opening) return;
+  activity = null;
+  let sources = [];
+  const cued = new Set();
+  let prefetched = from;
+  const hush = () => {
+    sources.forEach((source) => source.stop());
+    sources = [];
+    cued.clear();
+  };
+  start(from, (position) => {
+    if (position >= to || player.hasEnded()) return stop();
+    if (Math.abs(position - prefetched) > PREFETCH_MS / 4) {
+      prefetched = position;
+      prefetch(position);
+    }
+    const line = lines.findLast((l) => dubbed(l) && position >= l.start - DUCK_MS && position < l.end);
+    const ready = (l) => buffers.get(l.number) instanceof AudioBuffer;
+    player.silence(Boolean(line && ready(line)));
+    if (!player.isPlaying()) hush();
+    else {
+      const due = lines.filter((l) => dubbed(l) && !cued.has(l) && position >= l.start - CUE_MS && position < l.end && ready(l));
+      for (const l of due) {
+        cued.add(l);
+        sources.push(voice.playTake(buffers.get(l.number), (position - l.start) / 1000));
+      }
+    }
+    onFrame(position);
+  }, () => {
+    hush();
+    onEnd();
+  });
+}
+
+function header(step) {
+  const tab = (name, label, href) => h("a", { class: name === step ? "step on" : "step", href }, label);
+  $("top").replaceChildren(
+    h("a", { class: "logo", href: "#/" }, "DUB NIGHT ", h("b", null, "SOLO")),
+    ...(step ? [
+      h("span", { class: "title" }, video.title),
+      h("nav", null,
+        tab("scenes", "1 Scenes", `#/${video.id}`),
+        tab("record", "2 Record", `#/${video.id}/record/${nextLine().number}`),
+        tab("watch", "3 Watch", `#/${video.id}/watch`)),
+    ] : []));
+}
+
+function nextLine() {
+  return lines.find((line) => !dubbed(line)) ?? lines[0];
+}
+
+function progress(done, total) {
+  return h("div", { class: "meter" }, h("i", { class: done === total ? "full" : "", style: { width: `${(100 * done) / total}%` } }));
+}
+
+async function homeScreen(here) {
+  const videos = await api("/api/videos");
+  if (here !== visit) return;
+  header(null);
+  const link = h("input", { type: "text", name: "link", placeholder: "Paste a YouTube link", "aria-label": "YouTube link", autocomplete: "off", required: true });
+  const language = h("select", { name: "language", "aria-label": "Language spoken in the video", hidden: true });
+  const submit = h("button", { class: "gold", type: "submit" }, "Make scenes");
+  const form = h("form", { class: "import" }, link, language, submit);
+  link.oninput = () => { language.hidden = true; };
+  form.onsubmit = async (event) => {
+    event.preventDefault();
+    if (submit.disabled) return;
+    submit.disabled = true;
+    submit.textContent = "Reading captions…";
+    try {
+      const body = JSON.stringify({ link: link.value, language: language.hidden ? null : language.value });
+      const { id } = await api("/api/videos", { method: "POST", headers: { "Content-Type": "application/json" }, body });
+      if (here === visit) location.hash = `#/${id}`;
+    } catch (error) {
+      if (error.message === "choose_language") {
+        language.replaceChildren(...error.body.languages.map((code) => h("option", { value: code }, languageName(code))));
+        language.hidden = false;
+      }
+      report(error);
+    } finally {
+      submit.disabled = false;
+      submit.textContent = "Make scenes";
+    }
+  };
+  screen.replaceChildren(
+    h("div", { class: "hero" }, h("h1", null, "Take the ", h("b", null, "mic")), form),
+    ...(videos.length ? [h("h2", null, "My dubs")] : []),
+    h("div", { class: "grid" }, ...videos.map(videoCard)),
+    h("p", { class: "storage" }, "Your takes are saved on the computer that runs this app."));
+}
+
+function languageName(code) {
+  try {
+    return new Intl.DisplayNames(["en"], { type: "language" }).of(code);
+  } catch {
+    return code;
+  }
+}
+
+function videoCard(item) {
+  if (item.error) return h("div", { class: "card" }, h("h3", null, item.id), h("p", null, MESSAGES[item.error]));
+  return h("a", { class: "card", href: `#/${item.id}` },
+    h("img", { src: `https://i.ytimg.com/vi/${item.id}/mqdefault.jpg`, alt: "", loading: "lazy" }),
+    h("h3", null, item.title),
+    h("p", null, `${clock(item.duration)} · ${item.scenes} scenes · ${item.takes}/${item.lines} lines`),
+    progress(item.takes, item.lines));
+}
+
+function scenesScreen() {
+  header("scenes");
+  const done = lines.filter(dubbed).length;
+  screen.replaceChildren(
+    h("div", { class: "bar" },
+      h("h1", null, "Pick a scene"),
+      h("p", null, `${done} of ${lines.length} lines dubbed`),
+      h("a", { class: "button", href: `#/${video.id}/watch` }, "▶ Watch whole video"),
+      h("a", { class: "button gold", href: `#/${video.id}/record/${nextLine().number}` }, done ? "● Continue" : "● Start dubbing")),
+    h("div", { class: "grid" }, ...video.scenes.map(sceneCard)));
+}
+
+function sceneCard(scene, index) {
+  const done = scene.lines.filter(dubbed).length;
+  const first = scene.lines.find((line) => !dubbed(line)) ?? scene.lines[0];
+  return h("div", { class: "card scene" },
+    h("p", null, `Scene ${index + 1} · ${clock(scene.lines[0].start)} · ${clock(scene.lines.at(-1).end - scene.lines[0].start)} long`),
+    h("h3", null, scene.title || scene.lines[0].text),
+    progress(done, scene.lines.length),
+    h("p", null, `${done}/${scene.lines.length} lines`),
+    h("div", { class: "row" },
+      h("a", { class: "button pink", href: `#/${video.id}/record/${first.number}` }, done === scene.lines.length ? "Redo" : "Dub"),
+      h("a", { class: "button", href: `#/${video.id}/watch/${index}` }, "Watch")));
+}
+
+function lyric(line) {
+  const words = line.words.map((word) => h("span", { class: "word" }, word.text));
+  const fill = h("i");
+  const draw = (position) => {
+    line.words.forEach((word, i) => {
+      const part = (position - word.start) / Math.max(1, word.end - word.start);
+      words[i].style.setProperty("--fill", `${100 * Math.min(1, Math.max(0, part))}%`);
+    });
+    fill.style.width = `${100 * Math.min(1, Math.max(0, (position - line.start) / (line.end - line.start)))}%`;
+  };
+  return { draw, el: h("div", { class: "lyric" }, h("p", null, ...words), h("div", { class: "meter" }, fill)) };
+}
+
+function peaksOf(samples, count) {
+  const size = Math.max(1, Math.floor(samples.length / count));
+  return Array.from({ length: count }, (_, i) => {
+    let peak = 0;
+    for (let j = i * size; j < (i + 1) * size; j += 1) peak = Math.max(peak, Math.abs(samples[j] ?? 0));
+    return { at: i / count, peak };
+  });
+}
+
+function drawWave(canvas, peaks, playhead) {
+  const width = (canvas.width = canvas.clientWidth * devicePixelRatio);
+  const height = (canvas.height = canvas.clientHeight * devicePixelRatio);
+  const pen = canvas.getContext("2d");
+  pen.fillStyle = "#35e0ff";
+  for (const { at, peak } of peaks) {
+    const size = Math.max(2, Math.min(1, peak * 1.6) * height * 0.9);
+    pen.fillRect(at * width, (height - size) / 2, 2 * devicePixelRatio, size);
+  }
+  if (playhead === null) return;
+  pen.fillStyle = "#ff2e55";
+  pen.fillRect(playhead * width, 0, 2 * devicePixelRatio, height);
+}
+
+async function recordScreen(line) {
+  header("record");
+  const scene = video.scenes[line.scene];
+  booth = { line, scene, phase: "idle", peaks: [] };
+  booth.lyric = lyric(line);
+  booth.wave = h("canvas", { class: "wave", "aria-hidden": "true" });
+  booth.original = h("button", { type: "button", onclick: hearOriginal }, "▶ Original");
+  booth.record = h("button", { type: "button", class: "record", onclick: toggleRecord });
+  booth.mine = h("button", { type: "button", onclick: hearMine }, "▶ My take");
+  const number = scene.lines.indexOf(line);
+  const move = (step) => {
+    const target = lines[line.number + step];
+    if (target && booth.phase !== "saving") location.hash = `#/${video.id}/record/${target.number}`;
+  };
+  const last = number === scene.lines.length - 1;
+  const finish = () => { if (booth.phase !== "saving") location.hash = `#/${video.id}/watch/${line.scene}`; };
+  controls.replaceChildren(
+    h("p", { class: "where" }, `Scene ${line.scene + 1} of ${video.scenes.length}`, h("b", null, `Line ${number + 1} / ${scene.lines.length}`)),
+    booth.lyric.el,
+    booth.wave,
+    h("div", { class: "row center" }, booth.original, booth.record, booth.mine),
+    h("div", { class: "row between" },
+      h("button", { type: "button", disabled: line.number === 0, onclick: () => move(-1) }, "← Back"),
+      h("span", { class: "hint" }, "R record · O original · P my take · ← → lines"),
+      last
+        ? h("button", { type: "button", class: "gold", onclick: finish }, "✓ Finish scene")
+        : h("button", { type: "button", onclick: () => move(1) }, "Next →")),
+    h("div", { class: "segments" }, ...scene.lines.map((l, i) => h("a", {
+      class: l === line ? "now" : dubbed(l) ? "done" : "",
+      href: `#/${video.id}/record/${l.number}`,
+      "aria-label": `Line ${i + 1}`,
+    }))));
+  keys = { r: toggleRecord, o: hearOriginal, p: hearMine, ArrowLeft: () => move(-1), ArrowRight: last ? finish : () => move(1) };
+  setPhase("idle");
+  if (dubbed(line)) {
+    const here = visit;
+    const buffer = await loadBuffer(line);
+    if (here !== visit || booth.phase === "recording") return;
+    booth.peaks = peaksOf(buffer.getChannelData(0), 120);
+    drawWave(booth.wave, booth.peaks, null);
+  }
+}
+
+function setPhase(phase) {
+  booth.phase = phase;
+  const recording = phase === "recording";
+  const saving = phase === "saving";
+  booth.record.textContent = recording ? "■ Stop" : saving ? "Saving…" : phase === "opening" ? "Allow the mic…" : dubbed(booth.line) ? "↺ Retake" : "● Record";
+  const opening = phase === "opening";
+  booth.record.disabled = saving || opening;
+  booth.original.disabled = recording || saving || opening;
+  booth.mine.disabled = recording || saving || opening || !dubbed(booth.line);
+  $("frame").className = recording ? "live" : "";
+  if (phase === "idle") booth.lyric.draw(0);
+}
+
+function takeLength(line) {
+  return line.end - line.start + TAIL_MS;
+}
+
+function hearOriginal() {
+  const { line } = booth;
+  if (booth.original.disabled) return;
+  start(Math.max(0, line.start - 200), (position) => {
+    if (position >= line.end + 200 || player.hasEnded()) return stop();
+    booth.lyric.draw(position);
+  }, () => setPhase("idle"));
+}
+
+async function hearMine() {
+  const { line, wave } = booth;
+  if (booth.mine.disabled) return;
+  await playDub(Math.max(0, line.start - LEAD_MS), line.end + TAIL_MS, (position) => {
+    booth.lyric.draw(position);
+    drawWave(wave, booth.peaks, (position - line.start) / takeLength(line));
+  }, () => {
+    setPhase("idle");
+    drawWave(wave, booth.peaks, null);
+  });
+}
+
+async function toggleRecord() {
+  if (booth.phase === "recording") return booth.finish();
+  if (booth.record.disabled) return;
+  const here = visit;
+  stop();
+  setPhase("opening");
+  try {
+    await voice.openMicrophone();
+  } catch (error) {
+    if (here !== visit || booth.phase !== "opening") return;
+    setPhase("idle");
+    return report(error);
+  }
+  if (here === visit && booth.phase === "opening") recordLine();
+}
+
+function recordLine() {
+  const { line, wave } = booth;
+  const total = takeLength(line);
+  const previous = booth.peaks;
+  let started = null;
+  let reached = 0;
+  booth.peaks = [];
+  booth.finish = () => {
+    if (started === null || reached < 200) {
+      notify("too_early");
+      return stop();
+    }
+    const ended = voice.audio.currentTime;
+    if (Math.abs((ended - started) * 1000 - reached) > STALL_MS) {
+      notify("stalled");
+      return stop();
+    }
+    const samples = voice.finishCapture(started, Math.min(ended, started + total / 1000));
+    if (!samples) notify("silent_input");
+    booth.saving = samples;
+    stop();
+    if (samples) saveTake(line, samples, previous);
+  };
+  start(Math.max(0, line.start - PREROLL_MS), (position) => {
+    if (player.isPaused()) {
+      notify("paused");
+      return stop();
+    }
+    if (position >= line.start - DUCK_MS) player.silence(true);
+    if (started === null && position >= line.start && player.isPlaying()) {
+      started = voice.audio.currentTime - (position - line.start) / 1000;
+    }
+    reached = position - line.start;
+    booth.lyric.draw(position);
+    drawWave(wave, booth.peaks, Math.max(0, reached / total));
+    if (reached >= total || player.hasEnded()) booth.finish();
+  }, () => {
+    voice.cancelCapture();
+    if (booth.saving) return;
+    booth.peaks = previous;
+    setPhase("idle");
+    drawWave(wave, previous, null);
+  });
+  voice.startCapture((peak) => {
+    if (started !== null) booth.peaks.push({ at: ((voice.audio.currentTime - started) * 1000) / total, peak });
+  });
+  $("notice").hidden = true;
+  setPhase("recording");
+}
+
+function cancelRecording(code) {
+  const busy = booth?.phase === "recording" || booth?.phase === "opening";
+  stop();
+  if (!busy) return;
+  setPhase("idle");
+  notify(code);
+}
+
+async function saveTake(line, samples, previous) {
+  const mine = booth;
+  const dub = { takes, buffers };
+  setPhase("saving");
+  try {
+    await api(`/api/videos/${video.id}/takes/${line.number}`, { method: "PUT", body: voice.encodeWav(samples) });
+    dub.takes.add(line.number);
+    const buffer = voice.audio.createBuffer(1, samples.length, voice.audio.sampleRate);
+    buffer.copyToChannel(samples, 0);
+    dub.buffers.set(line.number, buffer);
+    mine.peaks = peaksOf(samples, 120);
+  } catch (error) {
+    mine.peaks = previous;
+    report(error);
+  }
+  mine.saving = null;
+  if (dub.takes !== takes) return;
+  if (booth !== mine) {
+    if (booth.phase === "idle") setPhase("idle");
+    return;
+  }
+  setPhase("idle");
+  drawWave(mine.wave, mine.peaks, null);
+}
+
+function watchScreen(index) {
+  header("watch");
+  const scene = video.scenes[index];
+  const from = scene ? Math.max(0, scene.lines[0].start - LEAD_MS) : 0;
+  const to = scene ? Math.min(video.duration, scene.lines.at(-1).end + LEAD_MS) : video.duration;
+  const range = scene ? scene.lines : lines;
+  let at = from;
+  let playing = false;
+  const toggle = h("button", { type: "button", class: "pink" });
+  const time = h("span", { class: "time" });
+  const seek = h("input", { type: "range", min: from, max: to, value: from, step: 100, "aria-label": "Position" });
+  const caption = h("p", { class: "caption" });
+  const speaker = h("span", { class: "speaker" });
+  const draw = (position) => {
+    at = Math.min(to, Math.max(from, position));
+    const line = range.findLast((l) => at >= l.start && at < l.end);
+    seek.value = at;
+    seek.style.setProperty("--fill", `${(100 * (at - from)) / (to - from)}%`);
+    time.textContent = `${clock(at - from)} / ${clock(to - from)}`;
+    caption.textContent = line ? line.text : "";
+    speaker.textContent = line ? (dubbed(line) ? "You" : "Original") : "";
+    speaker.className = line && dubbed(line) ? "speaker you" : "speaker";
+  };
+  const label = () => { toggle.textContent = playing ? "❚❚ Pause" : "▶ Play"; };
+  const play = async (position) => {
+    stop();
+    playing = true;
+    label();
+    await playDub(position, to, draw, () => {
+      playing = false;
+      label();
+      if (at >= to - 200 || player.hasEnded()) draw(from);
+    });
+  };
+  toggle.onclick = () => { if (playing) stop(); else play(at); };
+  seek.oninput = () => {
+    const target = Number(seek.value);
+    stop();
+    draw(target);
+  };
+  seek.onchange = () => play(at);
+  const done = range.filter(dubbed).length;
+  const next = scene ? video.scenes[index + 1] : null;
+  controls.replaceChildren(
+    h("p", { class: "where" }, scene ? `Scene ${index + 1} of ${video.scenes.length}` : "Whole video", h("b", null, `${done} / ${range.length} lines in your voice`)),
+    h("div", { class: "nowplaying" }, speaker, caption),
+    seek,
+    h("div", { class: "row between" },
+      toggle,
+      time,
+      scene && next ? h("a", { class: "button gold", href: `#/${video.id}/record/${(next.lines.find((l) => !dubbed(l)) ?? next.lines[0]).number}` }, "Next scene →") : null,
+      scene && !next ? h("a", { class: "button gold", href: `#/${video.id}/watch` }, "▶ Watch whole video") : null));
+  keys = { " ": () => toggle.click() };
+  draw(from);
+  label();
+}
+
+async function openVideo(id, here) {
+  if (video?.id === id) return;
+  const loaded = await api(`/api/videos/${id}`);
+  if (here !== visit) return;
+  video = loaded;
+  lines = video.scenes.flatMap((scene) => scene.lines);
+  video.scenes.forEach((scene, index) => scene.lines.forEach((line) => { line.scene = index; }));
+  lines.forEach((line, number) => { line.number = number; });
+  if (!dubs.has(id)) dubs.set(id, { takes: new Set(), buffers: new Map() });
+  ({ takes, buffers } = dubs.get(id));
+  video.takes.forEach((number) => takes.add(number));
+}
+
+async function route() {
+  visit += 1;
+  const here = visit;
+  cancelRecording("left");
+  keys = {};
+  const [, id, page, index] = location.hash.split("/");
+  const onStage = page === "record" || page === "watch";
+  try {
+    if (id) await openVideo(id, here);
+    if (here !== visit) return;
+    $("stage").hidden = !onStage;
+    screen.hidden = onStage;
+    $("frame").className = "";
+    if (!id) return await homeScreen(here);
+    if (!onStage) return scenesScreen();
+    controls.replaceChildren(h("p", { class: "where" }, "Loading the player…"));
+    await player.show(id);
+    if (here !== visit) return;
+    if (page === "record") await recordScreen(lines[index] ?? nextLine());
+    else watchScreen(index === undefined ? null : Number(index));
+  } catch (error) {
+    if (here === visit) report(error);
+  }
+}
+
+player.listen({
+  error(code) {
+    stop();
+    notify(code);
+  },
+});
+
+addEventListener("hashchange", route);
+function keyName({ key, code }) {
+  if (/^[a-z]$/i.test(key)) return key.toLowerCase();
+  return code.startsWith("Key") ? code[3].toLowerCase() : key;
+}
+
+addEventListener("keydown", (event) => {
+  const action = keys[keyName(event)];
+  const typing = event.target.matches("input, select, button, a") && (event.key === " " || event.target.matches("input"));
+  if (!action || typing || event.repeat || event.ctrlKey || event.metaKey || event.altKey) return;
+  event.preventDefault();
+  action();
+});
+document.addEventListener("visibilitychange", () => { if (document.hidden) cancelRecording("hidden"); });
+route();

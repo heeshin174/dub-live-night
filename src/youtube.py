@@ -1,0 +1,83 @@
+import json
+import re
+import subprocess
+import urllib.request
+
+VIDEO_ID = re.compile(r"[A-Za-z0-9_-]{11}")
+LINK = re.compile(
+    r"(?:https?://)?(?:(?:www|m|music)\.)?"
+    r"(?:youtu\.be/|youtube(?:-nocookie)?\.com/(?:watch\?(?:[^#\s]*&)?v=|shorts/|embed/|live/))"
+    r"([A-Za-z0-9_-]{11})(?![A-Za-z0-9_-])"
+)
+FETCH_TIMEOUT_S = 120
+
+
+class ImportRefused(Exception):
+    def __init__(self, code, languages=()):
+        super().__init__(code)
+        self.code = code
+        self.languages = list(languages)
+
+
+def video_id_from(link):
+    match = LINK.match(link.strip())
+    if not match:
+        raise ImportRefused("bad_link")
+    return match.group(1)
+
+
+def fetch_info(video_id):
+    command = [
+        "yt-dlp", "--ignore-config", "--no-playlist", "--skip-download", "--ignore-no-formats-error", "-J",
+        "--", f"https://www.youtube.com/watch?v={video_id}",
+    ]
+    try:
+        done = subprocess.run(command, capture_output=True, text=True, timeout=FETCH_TIMEOUT_S)
+    except FileNotFoundError:
+        raise ImportRefused("yt_dlp_missing")
+    except subprocess.TimeoutExpired:
+        raise ImportRefused("youtube_unreachable")
+    if done.returncode != 0:
+        print(done.stderr, flush=True)
+        raise ImportRefused("video_unavailable")
+    info = json.loads(done.stdout)
+    if not info.get("duration") and not info.get("live_status"):
+        raise ImportRefused("video_unavailable")
+    if info.get("playable_in_embed") is False:
+        raise ImportRefused("embed_blocked")
+    if info.get("live_status") in ("is_live", "is_upcoming", "post_live"):
+        raise ImportRefused("live_video")
+    return info
+
+
+def pick_track(info, language):
+    manual = {k: v for k, v in (info.get("subtitles") or {}).items() if k != "live_chat"}
+    spoken = {k: v for k, v in (info.get("automatic_captions") or {}).items() if k.endswith("-orig")}
+    if language:
+        if language not in manual:
+            raise ImportRefused("choose_language", sorted(manual))
+        return manual[language]
+    if info.get("language"):
+        base = info["language"].split("-")[0]
+        matches = [k for k in manual if k == info["language"]] or [k for k in manual if k.split("-")[0] == base]
+        if matches:
+            return manual[matches[0]]
+    if spoken:
+        return next(iter(spoken.values()))
+    if not manual:
+        raise ImportRefused("no_captions")
+    if len(manual) > 1:
+        raise ImportRefused("choose_language", sorted(manual))
+    return next(iter(manual.values()))
+
+
+def fetch_track(formats):
+    url = next((f["url"] for f in formats if f.get("ext") == "json3"), None)
+    if url is None:
+        raise ImportRefused("no_captions")
+    try:
+        with urllib.request.urlopen(url, timeout=30) as response:
+            return json.load(response)
+    except (OSError, ValueError) as error:
+        print(f"caption download failed: {error}", flush=True)
+        raise ImportRefused("youtube_unreachable")

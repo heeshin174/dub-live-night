@@ -11,4 +11,5 @@ git ls-files -z --cached --others --exclude-standard '*.py' | xargs -0 -r python
 git ls-files -z --cached --others --exclude-standard '*.js' | while IFS= read -r -d '' file; do
   node --input-type=module --check < "$file"
 done
+python3 -B -m unittest discover -s tests
 echo "gate OK"
