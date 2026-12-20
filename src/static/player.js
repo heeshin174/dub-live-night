@@ -3,6 +3,9 @@ import { ownPlayer } from "./ownplayer.js";
 const PLAYER_ERRORS = { 2: "bad_link", 5: "player_failed", 100: "video_unavailable", 101: "embed_blocked", 150: "embed_blocked", 153: "embed_blocked" };
 
 const SEEK_REACH_MS = 1500;
+const GUESS_MS = 350;
+const CORRECTION_MS = 400;
+const LATE_REPORT_MS = 1000;
 const STARTED_STATES = [1, 2, 3];
 
 let player = null;
@@ -10,7 +13,8 @@ let youtube = null;
 let wanted = null;
 let loading = null;
 let cued = null;
-let anchor = { reported: 0, wall: 0 };
+let anchor = { report: null, wall: 0 };
+let shown = 0;
 let seek = null;
 let silent = null;
 let listener = { error() {} };
@@ -87,10 +91,16 @@ async function showYouTube(videoId) {
   }
 }
 
+function lastReport() {
+  return (player.playerInfo?.currentTime ?? player.getCurrentTime()) * 1000;
+}
+
 export function playFrom(milliseconds, muted) {
   silent = null;
   silence(muted);
-  seek = { target: milliseconds, before: player.getCurrentTime() * 1000, since: performance.now() };
+  anchor.report = null;
+  shown = milliseconds;
+  seek = { target: milliseconds, before: lastReport(), since: performance.now(), left: !isPlaying() };
   if (STARTED_STATES.includes(player.getPlayerState())) {
     player.seekTo(milliseconds / 1000, true);
     player.playVideo();
@@ -127,15 +137,21 @@ export function hasEnded() {
 }
 
 export function position() {
-  const reported = player.getCurrentTime() * 1000;
+  const report = lastReport();
   if (seek) {
-    const ahead = reported - seek.target;
-    const near = ahead > -SEEK_REACH_MS && ahead < SEEK_REACH_MS + performance.now() - seek.since;
-    const arrived = isPlaying() && reported !== seek.before && near;
+    const ahead = report - seek.target;
+    const passed = performance.now() - seek.since;
+    if (!isPlaying()) seek.left = true;
+    const near = ahead > -SEEK_REACH_MS && ahead < SEEK_REACH_MS + passed;
+    const late = !seek.left && report > seek.before && passed < LATE_REPORT_MS;
+    const arrived = isPlaying() && report !== seek.before && near && !late;
     if (!arrived) return seek.target;
     seek = null;
   }
   const now = performance.now();
-  if (reported !== anchor.reported) anchor = { reported, wall: now };
-  return isPlaying() ? anchor.reported + now - anchor.wall : anchor.reported;
+  if (report !== anchor.report) anchor = { report, wall: now };
+  if (!isPlaying()) anchor.wall = now;
+  const guess = report + Math.min(now - anchor.wall, GUESS_MS);
+  if (guess > shown || shown - guess > CORRECTION_MS) shown = guess;
+  return shown;
 }

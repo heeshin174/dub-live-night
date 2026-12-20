@@ -4,6 +4,9 @@ import * as voice from "./voice.js";
 import { STEP_MS, waveOf } from "./wave.js";
 
 const PREROLL_MS = 1500;
+const SETTLE_MS = 500;
+const START_AT = 0.2;
+const END_AT = 0.9;
 const TAIL_MS = 600;
 const DUCK_MS = 120;
 const CUE_MS = 500;
@@ -411,13 +414,12 @@ function drawOriginal(pen, line, x, busy) {
   const first = Math.max(0, Math.floor((line.start - PREROLL_MS) / STEP_MS));
   const shown = wave.subarray(first, Math.ceil((line.start + takeLength(line)) / STEP_MS));
   const loudest = Math.max(QUIET_LEVEL, ...shown);
-  const bar = Math.ceil(x(STEP_MS) - x(0));
   pen.fillStyle = "#ff4d9a";
   shown.forEach((level, i) => {
     const elapsed = (first + i) * STEP_MS - line.start;
     const size = (level / loudest) * height * 0.9;
     pen.globalAlpha = elapsed >= 0 && elapsed < line.end - line.start ? 0.75 : 0.35;
-    pen.fillRect(x(elapsed), (height - size) / 2, bar, size);
+    pen.fillRect(x(elapsed), (height - size) / 2, Math.ceil(x(elapsed + STEP_MS) - x(elapsed)), size);
   });
   pen.globalAlpha = 1;
 }
@@ -426,8 +428,12 @@ function drawWave(canvas, line, peaks, position) {
   const width = (canvas.width = canvas.clientWidth * devicePixelRatio);
   const height = (canvas.height = canvas.clientHeight * devicePixelRatio);
   const pen = canvas.getContext("2d");
-  const total = takeLength(line);
-  const x = (elapsed) => ((elapsed + PREROLL_MS) / (PREROLL_MS + total)) * width;
+  const spoken = line.end - line.start;
+  const x = (elapsed) => {
+    if (elapsed <= 0) return width * START_AT * (1 + elapsed / PREROLL_MS);
+    if (elapsed < spoken) return width * (START_AT + ((END_AT - START_AT) * elapsed) / spoken);
+    return width * (END_AT + ((1 - END_AT) * (elapsed - spoken)) / TAIL_MS);
+  };
   drawOriginal(pen, line, x, peaks.length > 0 || position !== null);
   pen.fillStyle = "#35e0ff";
   pen.globalAlpha = 0.75;
@@ -437,7 +443,7 @@ function drawWave(canvas, line, peaks, position) {
   }
   pen.globalAlpha = 1;
   pen.fillStyle = "#ffffff";
-  for (const mark of [0, line.end - line.start]) pen.fillRect(x(mark), 0, 2 * devicePixelRatio, height);
+  for (const mark of [START_AT, END_AT]) pen.fillRect(mark * width, 0, 2 * devicePixelRatio, height);
   if (position === null) return;
   pen.fillStyle = "#ff2e55";
   pen.fillRect(x(position - line.start), 0, 3 * devicePixelRatio, height);
@@ -611,10 +617,10 @@ function recordLine() {
       return stop();
     }
     if (position >= line.start - DUCK_MS) player.silence(true);
-    if (started === null && position >= line.start && player.isPlaying()) {
-      started = voice.audio.currentTime - (position - line.start) / 1000;
-    }
     reached = position - line.start;
+    if (reached >= 0 && (started === null || reached < SETTLE_MS) && player.isPlaying()) {
+      started = voice.audio.currentTime - reached / 1000;
+    }
     booth.lyric.draw(position);
     drawWave(wave, line, booth.peaks, position);
     if (reached >= total || player.hasEnded()) booth.finish();
