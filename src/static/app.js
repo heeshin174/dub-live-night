@@ -306,7 +306,7 @@ function peaksOf(samples, count) {
   return Array.from({ length: count }, (_, i) => {
     let peak = 0;
     for (let j = i * size; j < (i + 1) * size; j += 1) peak = Math.max(peak, Math.abs(samples[j] ?? 0));
-    return { at: i / count, peak };
+    return { at: (i * size * 1000) / voice.audio.sampleRate, peak };
   });
 }
 
@@ -319,7 +319,7 @@ function drawWave(canvas, line, peaks, position) {
   pen.fillStyle = "#35e0ff";
   for (const { at, peak } of peaks) {
     const size = Math.max(2, Math.min(1, peak * 1.6) * height * 0.9);
-    pen.fillRect(x(at * total), (height - size) / 2, 2 * devicePixelRatio, size);
+    pen.fillRect(x(at), (height - size) / 2, 2 * devicePixelRatio, size);
   }
   pen.fillStyle = "#ffffff";
   for (const mark of [0, line.end - line.start]) pen.fillRect(x(mark), 0, 2 * devicePixelRatio, height);
@@ -471,7 +471,7 @@ function recordLine() {
     setPhase("idle");
   });
   voice.startCapture((peak) => {
-    if (started !== null) booth.peaks.push({ at: ((voice.audio.currentTime - started) * 1000) / total, peak });
+    if (started !== null) booth.peaks.push({ at: (voice.audio.currentTime - started) * 1000, peak });
   });
   $("notice").hidden = true;
   setPhase("recording");
