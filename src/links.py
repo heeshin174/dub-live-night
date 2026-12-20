@@ -10,6 +10,7 @@ from youtube import FETCH_TIMEOUT_S, LOW_PRIORITY, ImportRefused, run_yt_dlp
 DOWNLOAD_TIMEOUT_S = 3600
 WHOLE_FILE = "[protocol^=http][protocol!*=dash]"
 PLAYABLE = f"b[ext=mp4][vcodec^=?avc1]{WHOLE_FILE}/b[ext=webm]{WHOLE_FILE}"
+PAGE_EXTRACTORS = {"Generic", "HTML5MediaEmbed", "QuotedHTML"}
 REFUSALS = {"youtube_unreachable": "site_unreachable", "video_unavailable": "link_unavailable"}
 
 
@@ -30,7 +31,9 @@ def ask(url, timeout, *options, launcher=()):
 
 
 def fetch_link_info(link):
-    info = json.loads(ask(address_of(link), FETCH_TIMEOUT_S, "-J", "-f", PLAYABLE))
+    info = json.loads(ask(
+        address_of(link), FETCH_TIMEOUT_S, "-J", "-f", PLAYABLE, "--ignore-no-formats-error", "--playlist-items", "1",
+    ))
     if info.get("_type") == "playlist":
         info = next(iter(info.get("entries") or []), {})
     if info.get("_type", "video") != "video" or "id" not in info:
@@ -41,12 +44,14 @@ def fetch_link_info(link):
 
 
 def link_id(info):
-    name = info["webpage_url"] if info["extractor_key"] == "Generic" else info["id"]
+    name = info["webpage_url"] if info["extractor_key"] in PAGE_EXTRACTORS else info["id"]
     key = f"{info['extractor_key']}:{name}".encode()
     return base64.urlsafe_b64encode(hashlib.sha256(key).digest())[:11].decode()
 
 
 def download(info, path, limit):
+    if "format_id" not in info:
+        raise ImportRefused("link_unavailable")
     with tempfile.TemporaryDirectory() as folder:
         saved = Path(folder) / "info.json"
         saved.write_text(json.dumps(info))
