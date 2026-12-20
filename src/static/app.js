@@ -4,6 +4,8 @@ import * as voice from "./voice.js";
 const PREROLL_MS = 1500;
 const TAIL_MS = 600;
 const DUCK_MS = 120;
+const CUE_MS = 500;
+const START_LIMIT_MS = 12000;
 const LEAD_MS = 800;
 const PREFETCH_MS = 20000;
 const STALL_MS = 250;
@@ -16,13 +18,16 @@ const MESSAGES = {
   choose_language: "Choose the language spoken in the video.",
   youtube_unreachable: "Could not reach YouTube. Check the connection and try again.",
   yt_dlp_missing: "yt-dlp is not installed on the server.",
-  player_failed: "YouTube stopped the player. Open youtube.com once in this browser, then reload this page.",
+  player_failed: "YouTube stopped the player. Opening youtube.com once in this browser and reloading may help.",
   data_corrupt: "The saved file of this video is damaged.",
   insecure_page: "The browser only allows the microphone on localhost or HTTPS.",
-  TypeError: "Could not reach the server. Nothing was saved.",
+  server_unreachable: "Could not reach the app server. Check that it is still running.",
+  take_missing: "A saved take could not be loaded.",
   NotAllowedError: "Microphone access is blocked. Allow it in the browser and try again.",
   NotFoundError: "No microphone found.",
   stalled: "The video stalled while recording. Try the line again.",
+  not_started: "YouTube did not start the video. Reload the page, or check whether the video plays on youtube.com.",
+  too_early: "Stopped before your line began. Nothing was recorded.",
   silent_input: "Nothing arrived from the microphone. Try the line again.",
 };
 
@@ -69,16 +74,25 @@ function report(error) {
   notify(error.message in MESSAGES ? error.message : error.name);
 }
 
+async function reach(path, options) {
+  try {
+    return await fetch(path, options);
+  } catch {
+    throw new Error("server_unreachable");
+  }
+}
+
 async function api(path, options) {
-  const response = await fetch(path, options);
+  const response = await reach(path, options);
   const body = await response.json();
   if (!response.ok) throw Object.assign(new Error(body.error), { body });
   return body;
 }
 
 function stop() {
-  activity?.end();
+  const ending = activity;
   activity = null;
+  ending?.end();
 }
 
 function start(from, step, end) {
@@ -86,8 +100,13 @@ function start(from, step, end) {
   player.playFrom(from);
   const mine = { end: () => { mine.over = true; player.pause(); end(); } };
   activity = mine;
+  const limit = performance.now() + START_LIMIT_MS;
   const tick = () => {
     if (mine.over) return;
+    if (player.isSeeking() && performance.now() > limit) {
+      notify("not_started");
+      return stop();
+    }
     step(player.position());
     requestAnimationFrame(tick);
   };
@@ -100,7 +119,7 @@ function dubbed(line) {
 
 async function loadBuffer(line) {
   if (!buffers.has(line.number)) {
-    const pending = fetch(`/api/videos/${video.id}/takes/${line.number}`).then((response) => {
+    const pending = reach(`/api/videos/${video.id}/takes/${line.number}`).then((response) => {
       if (!response.ok) throw new Error("take_missing");
       return response.arrayBuffer();
     }).then((data) => voice.audio.decodeAudioData(data));
@@ -124,18 +143,24 @@ function prefetch(position) {
 
 async function playDub(from, to, onFrame, onEnd) {
   stop();
-  const here = visit;
-  await voice.audio.resume();
-  prefetch(from);
-  await Promise.all(lines.filter((l) => dubbed(l) && l.end > from && l.start < from + PREFETCH_MS).map(loadBuffer));
-  if (here !== visit) return;
+  const opening = { end: onEnd };
+  activity = opening;
+  try {
+    await voice.audio.resume();
+    prefetch(from);
+    await Promise.all(lines.filter((l) => dubbed(l) && l.end > from && l.start < from + PREFETCH_MS).map(loadBuffer));
+  } catch {
+    if (activity === opening) stop();
+  }
+  if (activity !== opening) return;
+  activity = null;
   let sources = [];
-  let speaking = null;
+  const cued = new Set();
   let prefetched = from;
   const hush = () => {
     sources.forEach((source) => source.stop());
     sources = [];
-    speaking = null;
+    cued.clear();
   };
   start(from, (position) => {
     if (position >= to || player.hasEnded()) return stop();
@@ -144,12 +169,15 @@ async function playDub(from, to, onFrame, onEnd) {
       prefetch(position);
     }
     const line = lines.findLast((l) => dubbed(l) && position >= l.start - DUCK_MS && position < l.end);
-    const ready = line && buffers.get(line.number) instanceof AudioBuffer;
-    player.silence(Boolean(ready));
+    const ready = (l) => buffers.get(l.number) instanceof AudioBuffer;
+    player.silence(Boolean(line && ready(line)));
     if (!player.isPlaying()) hush();
-    else if (ready && position >= line.start && speaking !== line) {
-      speaking = line;
-      sources.push(voice.playTake(buffers.get(line.number), (position - line.start) / 1000));
+    else {
+      const due = lines.filter((l) => dubbed(l) && !cued.has(l) && position >= l.start - CUE_MS && position < l.end && ready(l));
+      for (const l of due) {
+        cued.add(l);
+        sources.push(voice.playTake(buffers.get(l.number), (position - l.start) / 1000));
+      }
     }
     onFrame(position);
   }, () => {
@@ -199,8 +227,7 @@ async function homeScreen(here) {
       if (here === visit) location.hash = `#/${id}`;
     } catch (error) {
       if (error.message === "choose_language") {
-        const names = new Intl.DisplayNames(["en"], { type: "language" });
-        language.replaceChildren(...error.body.languages.map((code) => h("option", { value: code }, names.of(code))));
+        language.replaceChildren(...error.body.languages.map((code) => h("option", { value: code }, languageName(code))));
         language.hidden = false;
       }
       report(error);
@@ -211,8 +238,17 @@ async function homeScreen(here) {
   };
   screen.replaceChildren(
     h("div", { class: "hero" }, h("h1", null, "Take the ", h("b", null, "mic")), form),
-    videos.length ? h("h2", null, "My dubs") : null,
-    h("div", { class: "grid" }, ...videos.map(videoCard)));
+    ...(videos.length ? [h("h2", null, "My dubs")] : []),
+    h("div", { class: "grid" }, ...videos.map(videoCard)),
+    h("p", { class: "storage" }, "Your takes are saved on the computer that runs this app."));
+}
+
+function languageName(code) {
+  try {
+    return new Intl.DisplayNames(["en"], { type: "language" }).of(code);
+  } catch {
+    return code;
+  }
 }
 
 function videoCard(item) {
@@ -391,7 +427,10 @@ function recordLine() {
     if (started !== null) booth.peaks.push({ at: ((voice.audio.currentTime - started) * 1000) / total, peak });
   });
   booth.finish = () => {
-    if (started === null || reached < 200) return stop();
+    if (started === null || reached < 200) {
+      notify("too_early");
+      return stop();
+    }
     const ended = voice.audio.currentTime;
     if (Math.abs((ended - started) * 1000 - reached) > STALL_MS) {
       notify("stalled");
@@ -424,13 +463,14 @@ function recordLine() {
 
 async function saveTake(line, samples, previous) {
   const mine = booth;
+  const dub = { takes, buffers };
   setPhase("saving");
   try {
     await api(`/api/videos/${video.id}/takes/${line.number}`, { method: "PUT", body: voice.encodeWav(samples) });
-    takes.add(line.number);
+    dub.takes.add(line.number);
     const buffer = voice.audio.createBuffer(1, samples.length, voice.audio.sampleRate);
     buffer.copyToChannel(samples, 0);
-    buffers.set(line.number, buffer);
+    dub.buffers.set(line.number, buffer);
     mine.peaks = peaksOf(samples, 120);
   } catch (error) {
     mine.peaks = previous;
@@ -467,18 +507,14 @@ function watchScreen(index) {
   };
   const label = () => { toggle.textContent = playing ? "❚❚ Pause" : "▶ Play"; };
   const play = async (position) => {
+    stop();
     playing = true;
     label();
-    try {
-      await playDub(position, to, draw, () => {
-        playing = false;
-        label();
-        if (at >= to - 200 || player.hasEnded()) draw(from);
-      });
-    } catch {
+    await playDub(position, to, draw, () => {
       playing = false;
       label();
-    }
+      if (at >= to - 200 || player.hasEnded()) draw(from);
+    });
   };
   toggle.onclick = () => { if (playing) stop(); else play(at); };
   seek.oninput = () => {

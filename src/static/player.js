@@ -86,6 +86,10 @@ export function silence(muted) {
   else player.unMute();
 }
 
+export function isSeeking() {
+  return seek !== null;
+}
+
 export function hasEnded() {
   return !seek && player.getPlayerState() === 0;
 }

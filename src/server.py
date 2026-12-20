@@ -22,6 +22,7 @@ PAGES = {
 }
 VIDEO_PATH = re.compile(rf"/api/videos/({VIDEO_ID.pattern})")
 TAKE_PATH = re.compile(rf"/api/videos/({VIDEO_ID.pattern})/takes/(\d{{1,5}})")
+PORT_SUFFIX = re.compile(r":\d+$")
 LINK_LIMIT = 4_000
 TAKE_LIMIT = 5_000_000
 IMPORT_LOCK = threading.Lock()
@@ -72,6 +73,7 @@ def count_lines(video):
 
 class Handler(BaseHTTPRequestHandler):
     store = None
+    hosts = {"localhost", "127.0.0.1", "[::1]"}
 
     def do_GET(self):
         self.answer(self.get)
@@ -84,6 +86,9 @@ class Handler(BaseHTTPRequestHandler):
 
     def answer(self, action):
         try:
+            if PORT_SUFFIX.sub("", self.headers.get("Host", "")).lower() not in self.hosts:
+                self.close_connection = True
+                raise Refused(403, "foreign_host")
             action()
         except Refused as refusal:
             self.send_json(refusal.status, refusal.body)
@@ -151,7 +156,11 @@ class Handler(BaseHTTPRequestHandler):
         if not length.isdecimal() or int(length) > limit:
             self.close_connection = True
             raise Refused(413, "too_large")
-        return self.rfile.read(int(length))
+        body = self.rfile.read(int(length))
+        if len(body) != int(length):
+            self.close_connection = True
+            raise Refused(400, "incomplete_upload")
+        return body
 
     def send_json(self, status, body):
         self.send_body(status, "application/json; charset=utf-8", json.dumps(body, ensure_ascii=False).encode())
@@ -171,7 +180,9 @@ def main():
     parser.add_argument("--host", default="127.0.0.1", help="address to listen on (default: this computer only)")
     parser.add_argument("--port", type=int, default=8321)
     parser.add_argument("--data", type=Path, default=PROJECT / "data", help="folder for scenes and takes")
+    parser.add_argument("--allow-host", action="append", default=[], metavar="NAME", help="extra host name or address to open the app under; repeatable")
     options = parser.parse_args()
+    Handler.hosts = Handler.hosts | {name.lower() for name in options.allow_host}
     Handler.store = Store(options.data)
     server = ThreadingHTTPServer((options.host, options.port), Handler)
     print(f"http://localhost:{options.port}", flush=True)

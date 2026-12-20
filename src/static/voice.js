@@ -75,6 +75,6 @@ export function encodeWav(samples) {
 export function playTake(buffer, offset) {
   const source = new AudioBufferSourceNode(audio, { buffer });
   source.connect(audio.destination);
-  source.start(0, Math.max(0, offset));
+  source.start(audio.currentTime + Math.max(0, -offset), Math.max(0, offset));
   return source;
 }

@@ -5,6 +5,7 @@ LINE_GAP_MS = 700
 SCENE_MAX_MS = 120_000
 SCENE_MIN_MS = 20_000
 WORD_MAX_MS = 900
+TOGETHER_MS = 500
 
 CJK = "\u3040-\u30ff\u3400-\u9fff"
 UNSPACED = re.compile(rf"[{CJK}]")
@@ -17,7 +18,8 @@ CLAUSE_END = re.compile(r"[,;:、，—]$")
 
 
 def parse_words(track):
-    events = [e for e in track.get("events", []) if "".join(s.get("utf8", "") for s in e.get("segs", [])).strip()]
+    spoken = [e for e in track.get("events", []) if "".join(s.get("utf8", "") for s in e.get("segs", [])).strip()]
+    events = join_simultaneous(spoken)
     words = []
     for index, event in enumerate(events):
         start = event["tStartMs"]
@@ -33,6 +35,20 @@ def parse_words(track):
         for text, a, b in pieces:
             words += spread(NOISE.sub(" ", text), a, max(a, b))
     return words
+
+
+def join_simultaneous(events):
+    joined = []
+    for event in events:
+        last = joined[-1] if joined else None
+        whole = last and len(last["segs"]) == len(event["segs"]) == 1
+        if whole and event["tStartMs"] - last["tStartMs"] < TOGETHER_MS:
+            end = max(e["tStartMs"] + e.get("dDurationMs", 0) for e in (last, event))
+            text = last["segs"][0]["utf8"] + "\n" + event["segs"][0]["utf8"]
+            joined[-1] = {"tStartMs": last["tStartMs"], "dDurationMs": end - last["tStartMs"], "segs": [{"utf8": text}]}
+        else:
+            joined.append(event)
+    return joined
 
 
 def spread(text, start, end):
@@ -99,7 +115,12 @@ def build_scenes(lines, chapters):
 def by_chapter(lines, chapters):
     if not chapters:
         return [("", lines)]
-    groups = [("" if UNTITLED.fullmatch(c["title"]) else c["title"], [l for l in lines if c["start_time"] * 1000 <= l["start"] < c["end_time"] * 1000]) for c in chapters]
+    ends = [c["start_time"] * 1000 for c in chapters[1:]] + [float("inf")]
+    starts = [float("-inf")] + ends[:-1]
+    groups = [
+        ("" if UNTITLED.fullmatch(c["title"]) else c["title"], [l for l in lines if start <= l["start"] < end])
+        for c, start, end in zip(chapters, starts, ends)
+    ]
     return [(title, part) for title, part in groups if part]
 
 
