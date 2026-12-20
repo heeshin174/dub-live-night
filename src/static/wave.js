@@ -1,6 +1,6 @@
 export const STEP_MS = 20;
 const RATE = 8000;
-const FRAGMENTS_AT_ONCE = 3;
+const FRAGMENTS_AT_ONCE = 1;
 const DECODER_DELAY_S = 0.097;
 
 function boxes(view, from, to) {

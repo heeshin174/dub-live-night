@@ -1,4 +1,5 @@
 import json
+import os
 import re
 import subprocess
 import tempfile
@@ -14,6 +15,7 @@ LINK = re.compile(
 FETCH_TIMEOUT_S = 120
 AUDIO_TIMEOUT_S = 600
 AUDIO_LIMIT = "300M"
+LOW_PRIORITY = ["nice", "-n", "19"] if os.name == "posix" else []
 
 
 class ImportRefused(Exception):
@@ -30,9 +32,9 @@ def video_id_from(link):
     return match.group(1)
 
 
-def run_yt_dlp(video_id, timeout, *options):
+def run_yt_dlp(video_id, timeout, *options, launcher=()):
     command = [
-        "yt-dlp", "--ignore-config", "--no-playlist", *options,
+        *launcher, "yt-dlp", "--ignore-config", "--no-playlist", *options,
         "--", f"https://www.youtube.com/watch?v={video_id}",
     ]
     try:
@@ -64,6 +66,7 @@ def fetch_audio(video_id):
         run_yt_dlp(
             video_id, AUDIO_TIMEOUT_S, "--no-progress", "--fixup", "never", "--max-filesize", AUDIO_LIMIT,
             "-S", "lang,+size,+br", "-f", "ba[ext=m4a][protocol=https][format_id!*=drc]", "-o", str(file),
+            launcher=LOW_PRIORITY,
         )
         if not file.exists():
             raise ImportRefused("audio_unavailable")

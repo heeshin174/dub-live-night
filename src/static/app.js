@@ -636,16 +636,17 @@ async function savedWave(id) {
 }
 
 async function makeWave(id, duration, signal) {
+  await quiet(signal);
   const response = await reach(`/api/videos/${id}/audio`, { method: "POST", headers: { "Content-Type": "application/json" }, body: "{}", signal });
   if (response.status === 409) return savedWave(id);
   if (!response.ok) throw new Error((await response.json()).error);
-  const wave = await waveOf(await response.arrayBuffer(), duration, () => notRecording(signal));
+  const wave = await waveOf(await response.arrayBuffer(), duration, () => quiet(signal));
   await api(`/api/videos/${id}/wave`, { method: "PUT", body: wave });
   return wave;
 }
 
-async function notRecording(signal) {
-  while (booth?.phase === "recording") await new Promise((resolve) => setTimeout(resolve, 200));
+async function quiet(signal) {
+  while (activity || (booth && booth.phase !== "idle")) await new Promise((resolve) => setTimeout(resolve, 200));
   signal.throwIfAborted();
 }
 
