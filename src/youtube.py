@@ -40,7 +40,7 @@ def watch_url(video_id):
 
 
 def run_yt_dlp(url, timeout, *options, launcher=()):
-    command = [*launcher, "yt-dlp", "--ignore-config", "--no-playlist", *options, "--", url]
+    command = [*launcher, "yt-dlp", "--ignore-config", *options, "--", url]
     try:
         done = subprocess.run(command, capture_output=True, text=True, timeout=timeout)
     except FileNotFoundError:
@@ -54,7 +54,7 @@ def run_yt_dlp(url, timeout, *options, launcher=()):
 
 
 def fetch_info(video_id):
-    info = json.loads(run_yt_dlp(watch_url(video_id), FETCH_TIMEOUT_S, "--skip-download", "--ignore-no-formats-error", "-J"))
+    info = json.loads(run_yt_dlp(watch_url(video_id), FETCH_TIMEOUT_S, "--no-playlist", "--skip-download", "--ignore-no-formats-error", "-J"))
     if not info.get("duration") and not info.get("live_status"):
         raise ImportRefused("video_unavailable")
     if info.get("playable_in_embed") is False:
@@ -68,7 +68,7 @@ def fetch_audio(video_id):
     with tempfile.TemporaryDirectory() as folder:
         file = Path(folder) / "audio.m4a"
         run_yt_dlp(
-            watch_url(video_id), AUDIO_TIMEOUT_S, "--no-progress", "--fixup", "never", "--max-filesize", AUDIO_LIMIT,
+            watch_url(video_id), AUDIO_TIMEOUT_S, "--no-playlist", "--no-progress", "--fixup", "never", "--max-filesize", AUDIO_LIMIT,
             "-S", "lang,+size,+br", "-f", "ba[ext=m4a][acodec=mp4a.40.5][protocol=https][format_id!*=drc]", "-o", str(file),
             launcher=LOW_PRIORITY,
         )
