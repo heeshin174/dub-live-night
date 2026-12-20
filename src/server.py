@@ -96,7 +96,7 @@ def import_link(store, listener, info):
             try:
                 kind = download(info, path, room)
                 with FILE_LOCK:
-                    store.add_file(video_id, path, kind, info["title"][:200])
+                    store.add_file(path, kind, {"id": video_id, "title": info["title"][:200], "link": info["webpage_url"]})
                     listener.add(video_id)
             finally:
                 Path(path).unlink(missing_ok=True)
@@ -280,7 +280,7 @@ class Handler(BaseHTTPRequestHandler):
         try:
             with FILE_LOCK:
                 if self.store.load_video(video_id) is None and video_id not in self.listener.progress:
-                    self.store.add_file(video_id, path, kind.lower(), title[:200])
+                    self.store.add_file(path, kind.lower(), {"id": video_id, "title": title[:200]})
                     self.listener.add(video_id)
         finally:
             Path(path).unlink(missing_ok=True)

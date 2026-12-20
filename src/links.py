@@ -17,8 +17,12 @@ REFUSALS = {"youtube_unreachable": "site_unreachable", "video_unavailable": "lin
 def address_of(link):
     link = link.strip()
     address = link if "://" in link else f"https://{link}"
-    parts = urlsplit(address)
-    if parts.scheme not in ("http", "https") or "." not in (parts.hostname or "") or any(c.isspace() for c in link):
+    try:
+        parts = urlsplit(address)
+        host = parts.hostname or ""
+    except ValueError:
+        raise ImportRefused("bad_link")
+    if parts.scheme not in ("http", "https") or "." not in host or any(c.isspace() or not c.isprintable() for c in link):
         raise ImportRefused("bad_link")
     return address
 
@@ -56,7 +60,7 @@ def download(info, path, limit):
         saved = Path(folder) / "info.json"
         saved.write_text(json.dumps(info))
         ask(
-            info["webpage_url"], DOWNLOAD_TIMEOUT_S, "--load-info-json", str(saved), "-f", PLAYABLE,
+            info["webpage_url"], DOWNLOAD_TIMEOUT_S, "--load-info-json", str(saved), "-f", PLAYABLE, "--playlist-items", "1",
             "--no-progress", "--no-part", "--force-overwrites", "--max-filesize", str(limit), "-o", path,
             launcher=LOW_PRIORITY,
         )
