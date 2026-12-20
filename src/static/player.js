@@ -62,7 +62,7 @@ export async function show(videoId) {
 export function playFrom(milliseconds) {
   silent = null;
   silence(false);
-  seek = { target: milliseconds, before: player.getCurrentTime() * 1000 };
+  seek = { target: milliseconds, before: player.getCurrentTime() * 1000, since: performance.now() };
   if (STARTED_STATES.includes(player.getPlayerState())) {
     player.seekTo(milliseconds / 1000, true);
     player.playVideo();
@@ -86,6 +86,10 @@ export function silence(muted) {
   else player.unMute();
 }
 
+export function isPaused() {
+  return !seek && player.getPlayerState() === 2;
+}
+
 export function isSeeking() {
   return seek !== null;
 }
@@ -97,7 +101,9 @@ export function hasEnded() {
 export function position() {
   const reported = player.getCurrentTime() * 1000;
   if (seek) {
-    const arrived = isPlaying() && reported !== seek.before && Math.abs(reported - seek.target) < SEEK_REACH_MS;
+    const ahead = reported - seek.target;
+    const near = ahead > -SEEK_REACH_MS && ahead < SEEK_REACH_MS + performance.now() - seek.since;
+    const arrived = isPlaying() && reported !== seek.before && near;
     if (!arrived) return seek.target;
     seek = null;
   }

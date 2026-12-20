@@ -182,7 +182,7 @@ def main():
     parser.add_argument("--data", type=Path, default=PROJECT / "data", help="folder for scenes and takes")
     parser.add_argument("--allow-host", action="append", default=[], metavar="NAME", help="extra host name or address to open the app under; repeatable")
     options = parser.parse_args()
-    Handler.hosts = Handler.hosts | {name.lower() for name in options.allow_host}
+    Handler.hosts = Handler.hosts | {PORT_SUFFIX.sub("", name).lower() for name in options.allow_host}
     Handler.store = Store(options.data)
     server = ThreadingHTTPServer((options.host, options.port), Handler)
     print(f"http://localhost:{options.port}", flush=True)

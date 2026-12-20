@@ -5,7 +5,7 @@ const PREROLL_MS = 1500;
 const TAIL_MS = 600;
 const DUCK_MS = 120;
 const CUE_MS = 500;
-const START_LIMIT_MS = 12000;
+const SLOW_START_MS = 12000;
 const LEAD_MS = 800;
 const PREFETCH_MS = 20000;
 const STALL_MS = 250;
@@ -25,8 +25,13 @@ const MESSAGES = {
   take_missing: "A saved take could not be loaded.",
   NotAllowedError: "Microphone access is blocked. Allow it in the browser and try again.",
   NotFoundError: "No microphone found.",
-  stalled: "The video stalled while recording. Try the line again.",
-  not_started: "YouTube did not start the video. Reload the page, or check whether the video plays on youtube.com.",
+  stalled: "The video or the sound device paused while recording. Try the line again.",
+  paused: "The video was paused, so the recording was cancelled. Try the line again.",
+  left: "You left the line, so the recording was cancelled.",
+  hidden: "The tab was hidden, so the recording was cancelled.",
+  NotReadableError: "The microphone is in use by another app or not responding.",
+  AbortError: "The microphone could not be started. Try again.",
+  not_started: "The video has not started yet. An ad may be playing. If nothing happens, press Stop and reload the page.",
   too_early: "Stopped before your line began. Nothing was recorded.",
   silent_input: "Nothing arrived from the microphone. Try the line again.",
 };
@@ -39,6 +44,7 @@ let video = null;
 let lines = [];
 let takes = new Set();
 let buffers = new Map();
+const dubs = new Map();
 let activity = null;
 let booth = null;
 let keys = {};
@@ -100,12 +106,12 @@ function start(from, step, end) {
   player.playFrom(from);
   const mine = { end: () => { mine.over = true; player.pause(); end(); } };
   activity = mine;
-  const limit = performance.now() + START_LIMIT_MS;
+  let slowAt = performance.now() + SLOW_START_MS;
   const tick = () => {
     if (mine.over) return;
-    if (player.isSeeking() && performance.now() > limit) {
+    if (player.isSeeking() && performance.now() > slowAt) {
       notify("not_started");
-      return stop();
+      slowAt = Infinity;
     }
     step(player.position());
     requestAnimationFrame(tick);
@@ -118,19 +124,19 @@ function dubbed(line) {
 }
 
 async function loadBuffer(line) {
-  if (!buffers.has(line.number)) {
+  const store = buffers;
+  if (!store.has(line.number)) {
     const pending = reach(`/api/videos/${video.id}/takes/${line.number}`).then((response) => {
       if (!response.ok) throw new Error("take_missing");
       return response.arrayBuffer();
-    }).then((data) => voice.audio.decodeAudioData(data));
-    buffers.set(line.number, pending);
-    pending.then((buffer) => { if (buffers.get(line.number) === pending) buffers.set(line.number, buffer); }).catch((error) => {
-      buffers.delete(line.number);
+    }).then((data) => voice.audio.decodeAudioData(data).catch(() => { throw new Error("take_missing"); }));
+    store.set(line.number, pending);
+    pending.then((buffer) => { if (store.get(line.number) === pending) store.set(line.number, buffer); }).catch((error) => {
+      store.delete(line.number);
       report(error);
-      stop();
     });
   }
-  return buffers.get(line.number);
+  return store.get(line.number);
 }
 
 function prefetch(position) {
@@ -145,12 +151,10 @@ async function playDub(from, to, onFrame, onEnd) {
   stop();
   const opening = { end: onEnd };
   activity = opening;
-  try {
-    await voice.audio.resume();
+  await voice.audio.resume();
+  if (activity === opening) {
     prefetch(from);
-    await Promise.all(lines.filter((l) => dubbed(l) && l.end > from && l.start < from + PREFETCH_MS).map(loadBuffer));
-  } catch {
-    if (activity === opening) stop();
+    await Promise.allSettled(lines.filter((l) => dubbed(l) && l.end > from && l.start < from + PREFETCH_MS).map(loadBuffer));
   }
   if (activity !== opening) return;
   activity = null;
@@ -368,10 +372,11 @@ function setPhase(phase) {
   booth.phase = phase;
   const recording = phase === "recording";
   const saving = phase === "saving";
-  booth.record.textContent = recording ? "■ Stop" : saving ? "Saving…" : dubbed(booth.line) ? "↺ Retake" : "● Record";
-  booth.record.disabled = saving || phase === "opening";
-  booth.original.disabled = recording || saving;
-  booth.mine.disabled = recording || saving || !dubbed(booth.line);
+  booth.record.textContent = recording ? "■ Stop" : saving ? "Saving…" : phase === "opening" ? "Allow the mic…" : dubbed(booth.line) ? "↺ Retake" : "● Record";
+  const opening = phase === "opening";
+  booth.record.disabled = saving || opening;
+  booth.original.disabled = recording || saving || opening;
+  booth.mine.disabled = recording || saving || opening || !dubbed(booth.line);
   $("frame").className = recording ? "live" : "";
   if (phase === "idle") booth.lyric.draw(0);
 }
@@ -410,10 +415,11 @@ async function toggleRecord() {
   try {
     await voice.openMicrophone();
   } catch (error) {
-    if (here === visit) setPhase("idle");
+    if (here !== visit || booth.phase !== "opening") return;
+    setPhase("idle");
     return report(error);
   }
-  if (here === visit) recordLine();
+  if (here === visit && booth.phase === "opening") recordLine();
 }
 
 function recordLine() {
@@ -423,9 +429,6 @@ function recordLine() {
   let started = null;
   let reached = 0;
   booth.peaks = [];
-  voice.startCapture((peak) => {
-    if (started !== null) booth.peaks.push({ at: ((voice.audio.currentTime - started) * 1000) / total, peak });
-  });
   booth.finish = () => {
     if (started === null || reached < 200) {
       notify("too_early");
@@ -443,6 +446,10 @@ function recordLine() {
     if (samples) saveTake(line, samples, previous);
   };
   start(Math.max(0, line.start - PREROLL_MS), (position) => {
+    if (player.isPaused()) {
+      notify("paused");
+      return stop();
+    }
     if (position >= line.start - DUCK_MS) player.silence(true);
     if (started === null && position >= line.start && player.isPlaying()) {
       started = voice.audio.currentTime - (position - line.start) / 1000;
@@ -458,7 +465,19 @@ function recordLine() {
     setPhase("idle");
     drawWave(wave, previous, null);
   });
+  voice.startCapture((peak) => {
+    if (started !== null) booth.peaks.push({ at: ((voice.audio.currentTime - started) * 1000) / total, peak });
+  });
+  $("notice").hidden = true;
   setPhase("recording");
+}
+
+function cancelRecording(code) {
+  const busy = booth?.phase === "recording" || booth?.phase === "opening";
+  stop();
+  if (!busy) return;
+  setPhase("idle");
+  notify(code);
 }
 
 async function saveTake(line, samples, previous) {
@@ -477,7 +496,11 @@ async function saveTake(line, samples, previous) {
     report(error);
   }
   mine.saving = null;
-  if (booth !== mine) return;
+  if (dub.takes !== takes) return;
+  if (booth !== mine) {
+    if (booth.phase === "idle") setPhase("idle");
+    return;
+  }
   setPhase("idle");
   drawWave(mine.wave, mine.peaks, null);
 }
@@ -547,14 +570,15 @@ async function openVideo(id, here) {
   lines = video.scenes.flatMap((scene) => scene.lines);
   video.scenes.forEach((scene, index) => scene.lines.forEach((line) => { line.scene = index; }));
   lines.forEach((line, number) => { line.number = number; });
-  takes = new Set(video.takes);
-  buffers = new Map();
+  if (!dubs.has(id)) dubs.set(id, { takes: new Set(), buffers: new Map() });
+  ({ takes, buffers } = dubs.get(id));
+  video.takes.forEach((number) => takes.add(number));
 }
 
 async function route() {
   visit += 1;
   const here = visit;
-  stop();
+  cancelRecording("left");
   keys = {};
   const [, id, page, index] = location.hash.split("/");
   const onStage = page === "record" || page === "watch";
@@ -584,12 +608,17 @@ player.listen({
 });
 
 addEventListener("hashchange", route);
+function keyName({ key, code }) {
+  if (/^[a-z]$/i.test(key)) return key.toLowerCase();
+  return code.startsWith("Key") ? code[3].toLowerCase() : key;
+}
+
 addEventListener("keydown", (event) => {
-  const action = keys[event.key.length === 1 ? event.key.toLowerCase() : event.key];
+  const action = keys[keyName(event)];
   const typing = event.target.matches("input, select, button, a") && (event.key === " " || event.target.matches("input"));
   if (!action || typing || event.repeat || event.ctrlKey || event.metaKey || event.altKey) return;
   event.preventDefault();
   action();
 });
-document.addEventListener("visibilitychange", () => { if (document.hidden) stop(); });
+document.addEventListener("visibilitychange", () => { if (document.hidden) cancelRecording("hidden"); });
 route();
