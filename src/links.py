@@ -1,6 +1,7 @@
 import base64
 import hashlib
 import json
+import re
 import tempfile
 from pathlib import Path
 from urllib.parse import urlsplit
@@ -11,6 +12,8 @@ DOWNLOAD_TIMEOUT_S = 3600
 WHOLE_FILE = "[protocol^=http][protocol!*=dash]"
 PLAYABLE = f"b[ext=mp4][vcodec^=?avc1]{WHOLE_FILE}/b[ext=webm]{WHOLE_FILE}"
 PAGE_EXTRACTORS = {"Generic", "HTML5MediaEmbed", "QuotedHTML"}
+X_HOSTS = {"x.com", "www.x.com", "mobile.x.com", "twitter.com", "www.twitter.com", "mobile.twitter.com"}
+X_MEDIA = re.compile(r"(/[^/]+/status/\d+)/(?:video|photo)/\d+/?$")
 REFUSALS = {"youtube_unreachable": "site_unreachable", "video_unavailable": "link_unavailable"}
 
 
@@ -24,6 +27,8 @@ def address_of(link):
         raise ImportRefused("bad_link")
     if parts.scheme not in ("http", "https") or "." not in host or any(c.isspace() or not c.isprintable() for c in link):
         raise ImportRefused("bad_link")
+    if host in X_HOSTS:
+        return parts._replace(path=X_MEDIA.sub(r"\1", parts.path)).geturl()
     return address
 
 
