@@ -41,6 +41,14 @@ class ServerTest(unittest.TestCase):
         self.assertNotIn(b" 200 ", self.put(TAKE[:500], len(TAKE)))
         self.assertEqual(self.store.take_path(VIDEO, 0).read_bytes(), TAKE)
 
+    def test_wave_must_match_the_video_length(self):
+        def put_wave(size):
+            return self.send(f"PUT /api/videos/{VIDEO}/wave HTTP/1.1\r\nHost: localhost\r\nContent-Length: {size}", b"w" * size)
+
+        self.assertIn(b" 200 ", put_wave(50))
+        self.assertIn(b" 400 ", put_wave(49))
+        self.assertTrue(self.send(f"GET /api/videos/{VIDEO}/wave HTTP/1.1\r\nHost: localhost").endswith(b"\r\n\r\n" + b"w" * 50))
+
     def test_foreign_host_is_refused(self):
         self.assertIn(b" 403 ", self.send("GET /api/videos HTTP/1.1\r\nHost: evil.example"))
         reply = self.send("GET /api/videos HTTP/1.1\r\nHost: localhost:8321")

@@ -1,0 +1,54 @@
+export const STEP_MS = 20;
+const RATE = 8000;
+const FRAGMENTS_AT_ONCE = 3;
+
+function boxes(view, from, to) {
+  const found = [];
+  for (let at = from; at + 8 <= to;) {
+    const size = view.getUint32(at);
+    const type = String.fromCharCode(...new Uint8Array(view.buffer, at + 4, 4));
+    if (size < 8 || at + size > to) throw new Error("wave_failed");
+    found.push({ type, start: at, body: at + 8, end: at + size });
+    at += size;
+  }
+  return found;
+}
+
+function inside(view, box, ...path) {
+  return path.reduce((parent, type) => {
+    const child = boxes(view, parent.body, parent.end).find((b) => b.type === type);
+    if (!child) throw new Error("wave_failed");
+    return child;
+  }, box);
+}
+
+function startOf(view, moof) {
+  const { body } = inside(view, moof, "traf", "tfdt");
+  return view.getUint8(body) === 1 ? Number(view.getBigUint64(body + 4)) : view.getUint32(body + 4);
+}
+
+export async function waveOf(file, duration, turn) {
+  const view = new DataView(file);
+  const top = boxes(view, 0, file.byteLength);
+  const moov = top.find((b) => b.type === "moov");
+  const fragments = top.filter((b) => b.type === "moof");
+  if (!moov || !fragments.length) throw new Error("wave_failed");
+  const header = inside(view, moov, "trak", "mdia", "mdhd").body;
+  const timescale = view.getUint32(header + (view.getUint8(header) === 1 ? 20 : 12));
+  const context = new OfflineAudioContext(1, 1, RATE);
+  const wave = new Uint8Array(Math.ceil(duration / STEP_MS));
+  const size = (RATE * STEP_MS) / 1000;
+  for (let i = 0; i < fragments.length; i += FRAGMENTS_AT_ONCE) {
+    await turn();
+    const end = fragments[i + FRAGMENTS_AT_ONCE]?.start ?? file.byteLength;
+    const piece = await new Blob([file.slice(0, moov.end), file.slice(fragments[i].start, end)]).arrayBuffer();
+    const samples = (await context.decodeAudioData(piece)).getChannelData(0);
+    const first = Math.round((startOf(view, fragments[i]) / timescale) * RATE);
+    samples.forEach((value, j) => {
+      const slot = Math.floor((first + j) / size);
+      const level = Math.min(255, Math.round(Math.abs(value) * 255));
+      if (level > wave[slot]) wave[slot] = level;
+    });
+  }
+  return wave;
+}

@@ -30,6 +30,12 @@ class Store:
         (folder / "takes").mkdir(parents=True, exist_ok=True)
         write_atomically(folder / "video.json", json.dumps(video, ensure_ascii=False).encode())
 
+    def wave_path(self, video_id):
+        return self.root / video_id / "wave.bin"
+
+    def save_wave(self, video_id, wave):
+        write_atomically(self.wave_path(video_id), wave)
+
     def take_numbers(self, video_id):
         return sorted(int(f.stem) for f in (self.root / video_id / "takes").glob("*.wav"))
 

@@ -10,7 +10,7 @@ Needs Python 3.10+ and [yt-dlp](https://github.com/yt-dlp/yt-dlp) on the `PATH`.
 python3 src/server.py
 ```
 
-Open http://localhost:8321. `--port`, `--host` and `--data` change the defaults; scenes and takes are stored in `data/`.
+Open http://localhost:8321. `--port`, `--host` and `--data` change the defaults; scenes, waves and takes are stored in `data/`.
 
 ## Flow
 
@@ -20,7 +20,7 @@ Open http://localhost:8321. `--port`, `--host` and `--data` change the defaults;
 
 ## Decisions
 
-- **YouTube's player, no download.** No ffmpeg or disk space needed. The cost: the whole soundtrack, music included, is silent during your lines, and videos that block embedding cannot be used.
+- **YouTube's player, only the sound is downloaded.** The picture and sound you hear come from YouTube's player. The app downloads the audio once per video, makes the wave of the original in the browser, 30 seconds of sound at a time to save memory, keeps only the wave (`wave.bin`, one loudness byte per 20 ms) and deletes the audio. No ffmpeg needed. The cost: the whole soundtrack, music included, is silent during your lines, and videos that block embedding cannot be used.
 - **Captions are the script.** Human captions in the spoken language win over automatic ones. When YouTube does not say which language is spoken, the app asks. Videos without captions are refused.
 - **A video is split once.** Takes belong to line numbers, so pasting the same link again opens the existing dub.
 - **No login.** The server listens on this computer only. To use it from another device, put it behind HTTPS with access control and start it with `--allow-host <name>`: browsers allow the microphone only on localhost or HTTPS, and requests for unknown host names are refused.
