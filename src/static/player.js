@@ -59,9 +59,9 @@ export async function show(videoId) {
   }
 }
 
-export function playFrom(milliseconds) {
+export function playFrom(milliseconds, muted) {
   silent = null;
-  silence(false);
+  silence(muted);
   seek = { target: milliseconds, before: player.getCurrentTime() * 1000, since: performance.now() };
   if (STARTED_STATES.includes(player.getPlayerState())) {
     player.seekTo(milliseconds / 1000, true);

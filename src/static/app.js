@@ -7,7 +7,7 @@ const DUCK_MS = 120;
 const CUE_MS = 500;
 const SLOW_START_MS = 12000;
 const LEAD_MS = 800;
-const TAKE_LEAD_MS = 300;
+const TAKE_LEAD_MS = 600;
 const TICK_MS = 15;
 const PREFETCH_MS = 20000;
 const STALL_MS = 250;
@@ -103,9 +103,9 @@ function stop() {
   ending?.end();
 }
 
-function start(from, step, end) {
+function start(from, step, end, silent = false) {
   stop();
-  player.playFrom(from);
+  player.playFrom(from, silent);
   const mine = { end: () => { clearInterval(timer); player.pause(); end(); } };
   activity = mine;
   let slowAt = performance.now() + SLOW_START_MS;
@@ -175,7 +175,7 @@ async function playDub({ from, to, cast, solo }, onFrame, onEnd) {
     const ready = (l) => buffers.get(l.number) instanceof AudioBuffer;
     player.silence(solo || Boolean(line && ready(line)));
     if (!player.isPlaying()) hush();
-    else {
+    else if (!player.isSeeking()) {
       const due = cast.filter((l) => dubbed(l) && !cued.has(l) && position >= l.start - CUE_MS && position < l.end && ready(l));
       for (const l of due) {
         cued.add(l);
@@ -186,7 +186,7 @@ async function playDub({ from, to, cast, solo }, onFrame, onEnd) {
   }, () => {
     hush();
     onEnd();
-  });
+  }, solo);
 }
 
 function header(step) {
