@@ -7,6 +7,8 @@ const DUCK_MS = 120;
 const CUE_MS = 500;
 const SLOW_START_MS = 12000;
 const LEAD_MS = 800;
+const TAKE_LEAD_MS = 300;
+const TICK_MS = 15;
 const PREFETCH_MS = 20000;
 const STALL_MS = 250;
 const MESSAGES = {
@@ -104,19 +106,16 @@ function stop() {
 function start(from, step, end) {
   stop();
   player.playFrom(from);
-  const mine = { end: () => { mine.over = true; player.pause(); end(); } };
+  const mine = { end: () => { clearInterval(timer); player.pause(); end(); } };
   activity = mine;
   let slowAt = performance.now() + SLOW_START_MS;
-  const tick = () => {
-    if (mine.over) return;
+  const timer = setInterval(() => {
     if (player.isSeeking() && performance.now() > slowAt) {
       notify("not_started");
       slowAt = Infinity;
     }
     step(player.position());
-    requestAnimationFrame(tick);
-  };
-  requestAnimationFrame(tick);
+  }, TICK_MS);
 }
 
 function dubbed(line) {
@@ -139,22 +138,22 @@ async function loadBuffer(line) {
   return store.get(line.number);
 }
 
-function prefetch(position) {
+function prefetch(position, cast) {
   for (const line of lines) {
     const near = line.end > position - PREFETCH_MS && line.start < position + PREFETCH_MS;
-    if (near && dubbed(line)) loadBuffer(line).catch(() => {});
+    if (near && cast.includes(line) && dubbed(line)) loadBuffer(line).catch(() => {});
     if (!near) buffers.delete(line.number);
   }
 }
 
-async function playDub(from, to, onFrame, onEnd) {
+async function playDub({ from, to, cast, solo }, onFrame, onEnd) {
   stop();
   const opening = { end: onEnd };
   activity = opening;
   await voice.audio.resume();
   if (activity === opening) {
-    prefetch(from);
-    await Promise.allSettled(lines.filter((l) => dubbed(l) && l.end > from && l.start < from + PREFETCH_MS).map(loadBuffer));
+    prefetch(from, cast);
+    await Promise.allSettled(cast.filter((l) => dubbed(l) && l.end > from && l.start < from + PREFETCH_MS).map(loadBuffer));
   }
   if (activity !== opening) return;
   activity = null;
@@ -170,14 +169,14 @@ async function playDub(from, to, onFrame, onEnd) {
     if (position >= to || player.hasEnded()) return stop();
     if (Math.abs(position - prefetched) > PREFETCH_MS / 4) {
       prefetched = position;
-      prefetch(position);
+      prefetch(position, cast);
     }
-    const line = lines.findLast((l) => dubbed(l) && position >= l.start - DUCK_MS && position < l.end);
+    const line = cast.findLast((l) => dubbed(l) && position >= l.start - DUCK_MS && position < l.end);
     const ready = (l) => buffers.get(l.number) instanceof AudioBuffer;
-    player.silence(Boolean(line && ready(line)));
+    player.silence(solo || Boolean(line && ready(line)));
     if (!player.isPlaying()) hush();
     else {
-      const due = lines.filter((l) => dubbed(l) && !cued.has(l) && position >= l.start - CUE_MS && position < l.end && ready(l));
+      const due = cast.filter((l) => dubbed(l) && !cued.has(l) && position >= l.start - CUE_MS && position < l.end && ready(l));
       for (const l of due) {
         cued.add(l);
         sources.push(voice.playTake(buffers.get(l.number), (position - l.start) / 1000));
@@ -397,7 +396,7 @@ function hearOriginal() {
 async function hearMine() {
   const { line, wave } = booth;
   if (booth.mine.disabled) return;
-  await playDub(Math.max(0, line.start - LEAD_MS), line.end + TAIL_MS, (position) => {
+  await playDub({ from: Math.max(0, line.start - TAKE_LEAD_MS), to: line.end + TAIL_MS, cast: [line], solo: true }, (position) => {
     booth.lyric.draw(position);
     drawWave(wave, booth.peaks, (position - line.start) / takeLength(line));
   }, () => {
@@ -533,7 +532,7 @@ function watchScreen(index) {
     stop();
     playing = true;
     label();
-    await playDub(position, to, draw, () => {
+    await playDub({ from: position, to, cast: lines, solo: false }, draw, () => {
       playing = false;
       label();
       if (at >= to - 200 || player.hasEnded()) draw(from);
