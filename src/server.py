@@ -1,14 +1,20 @@
 import argparse
+import base64
+import hashlib
 import json
 import math
+import os
 import re
+import shutil
 import threading
 import traceback
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
+from urllib.parse import parse_qs, urlsplit
 
-from scenes import build_lines, build_scenes, parse_words
-from store import CorruptVideo, Store
+from listener import Listener, installed
+from scenes import build_lines, build_scenes, parse_words, spread
+from store import WAVE_STEP_MS, CorruptVideo, Store
 from youtube import VIDEO_ID, ImportRefused, fetch_audio, fetch_info, fetch_track, pick_track, video_id_from
 
 PROJECT = Path(__file__).resolve().parent.parent
@@ -20,19 +26,29 @@ PAGES = {
     "/player.js": ("player.js", "text/javascript; charset=utf-8"),
     "/voice.js": ("voice.js", "text/javascript; charset=utf-8"),
     "/capture.js": ("capture.js", "text/javascript; charset=utf-8"),
+    "/ownplayer.js": ("ownplayer.js", "text/javascript; charset=utf-8"),
     "/wave.js": ("wave.js", "text/javascript; charset=utf-8"),
 }
-VIDEO_PATH = re.compile(rf"/api/videos/({VIDEO_ID.pattern})")
 TAKE_PATH = re.compile(rf"/api/videos/({VIDEO_ID.pattern})/takes/(\d{{1,5}})")
 AUDIO_PATH = re.compile(rf"/api/videos/({VIDEO_ID.pattern})/audio")
 WAVE_PATH = re.compile(rf"/api/videos/({VIDEO_ID.pattern})/wave")
+VIDEO_PATH = re.compile(rf"/api/videos/({VIDEO_ID.pattern})")
+LINE_PATH = re.compile(rf"/api/videos/({VIDEO_ID.pattern})/lines/(\d{{1,5}})")
+MEDIA_PATH = re.compile(rf"/media/({VIDEO_ID.pattern})")
+RANGE = re.compile(r"bytes=(\d*)-(\d*)")
+MEDIA_KINDS = {"mp4": "video/mp4", "m4v": "video/mp4", "mov": "video/mp4", "webm": "video/webm", "mkv": "video/webm"}
 PORT_SUFFIX = re.compile(r":\d+$")
 LINK_LIMIT = 4_000
 TAKE_LIMIT = 5_000_000
 WAVE_LIMIT = 5_000_000
-WAVE_STEP_MS = 20
 IMPORT_LOCK = threading.Lock()
 AUDIO_LOCKS = {}
+EDIT_LOCK = threading.Lock()
+FILE_LOCK = threading.Lock()
+FILE_LIMIT = 20_000_000_000
+SPARE_DISK = 1_000_000_000
+PIECE = 1 << 20
+TEXT_LIMIT = 500
 
 
 class Refused(Exception):
@@ -81,6 +97,7 @@ def summary(store, video_id):
     return {
         "id": video_id,
         "title": video["title"],
+        "source": video.get("source", "youtube"),
         "duration": video["duration"],
         "scenes": len(video["scenes"]),
         "lines": count_lines(video),
@@ -92,8 +109,25 @@ def count_lines(video):
     return sum(len(scene["lines"]) for scene in video["scenes"])
 
 
+def unfinished(store, listener):
+    for video_id in store.pending_ids():
+        heard = listener.progress.get(video_id)
+        try:
+            pending = store.load_pending(video_id)
+        except FileNotFoundError:
+            continue
+        yield {
+            "id": video_id,
+            "title": pending["title"],
+            "source": "file",
+            "listening": heard or 0,
+            "error": pending.get("error") or (None if video_id in listener.progress else "listen_failed"),
+        }
+
+
 class Handler(BaseHTTPRequestHandler):
     store = None
+    listener = None
     hosts = {"localhost", "127.0.0.1", "[::1]"}
 
     def do_GET(self):
@@ -132,7 +166,14 @@ class Handler(BaseHTTPRequestHandler):
             name, kind = PAGES[self.path]
             return self.send_body(200, kind, (STATIC / name).read_bytes())
         if self.path == "/api/videos":
-            return self.send_json(200, [summary(self.store, i) for i in self.store.video_ids()])
+            waiting = list(unfinished(self.store, self.listener))
+            return self.send_json(200, waiting + [summary(self.store, i) for i in self.store.video_ids()])
+        if self.path == "/api/listener":
+            return self.send_json(200, {"installed": installed(), "room": shutil.disk_usage(self.store.root).free - SPARE_DISK})
+        if match := MEDIA_PATH.fullmatch(self.path):
+            path = self.store.media_path(match[1])
+            if path:
+                return self.send_media(path)
         if match := VIDEO_PATH.fullmatch(self.path):
             video = self.require_video(match[1])
             return self.send_json(200, {
@@ -151,6 +192,8 @@ class Handler(BaseHTTPRequestHandler):
         raise Refused(404, "not_found")
 
     def post(self):
+        if urlsplit(self.path).path == "/api/files":
+            return self.add_file()
         match = AUDIO_PATH.fullmatch(self.path)
         if self.path != "/api/videos" and not match:
             raise Refused(404, "not_found")
@@ -158,7 +201,8 @@ class Handler(BaseHTTPRequestHandler):
             raise Refused(415, "json_required")
         body = self.read_body(LINK_LIMIT)
         if match:
-            self.require_video(match[1])
+            if self.require_video(match[1]).get("source") == "file":
+                raise Refused(404, "not_found")
             return self.send_body(200, "audio/mp4", original_audio(self.store, match[1]))
         try:
             request = json.loads(body)
@@ -177,6 +221,8 @@ class Handler(BaseHTTPRequestHandler):
             with audio_lock(match[1]):
                 self.store.save_wave(match[1], wave)
             return self.send_json(200, {"wave": True})
+        if match := LINE_PATH.fullmatch(self.path):
+            return self.correct_line(match[1], int(match[2]))
         match = TAKE_PATH.fullmatch(self.path)
         if not match:
             raise Refused(404, "not_found")
@@ -189,7 +235,108 @@ class Handler(BaseHTTPRequestHandler):
         self.store.save_take(match[1], line, audio)
         self.send_json(200, {"line": line})
 
+    def add_file(self):
+        if self.headers.get_content_type() != "application/octet-stream":
+            self.close_connection = True
+            raise Refused(415, "file_required")
+        if not installed():
+            self.close_connection = True
+            raise Refused(422, "listen_missing")
+        name = parse_qs(urlsplit(self.path).query).get("name", [""])[0]
+        title, _, kind = name.rpartition(".")
+        if not title or kind.lower() not in MEDIA_KINDS:
+            self.close_connection = True
+            raise Refused(415, "file_unplayable")
+        video_id, path = self.receive_file()
+        try:
+            with FILE_LOCK:
+                if self.store.load_video(video_id) is None and video_id not in self.listener.progress:
+                    self.store.add_file(video_id, path, kind.lower(), title[:200])
+                    self.listener.add(video_id)
+        finally:
+            Path(path).unlink(missing_ok=True)
+        self.send_json(200, {"id": video_id})
+
+    def receive_file(self):
+        length = self.headers.get("Content-Length", "")
+        if not length.isdecimal() or not 0 < int(length) <= FILE_LIMIT:
+            self.close_connection = True
+            raise Refused(413, "too_large")
+        if shutil.disk_usage(self.store.root).free < int(length) + SPARE_DISK:
+            self.close_connection = True
+            raise Refused(507, "disk_full")
+        left, digest = int(length), hashlib.sha256()
+        file, path = self.store.unfinished_file()
+        try:
+            with file:
+                while left:
+                    piece = self.rfile.read(min(PIECE, left))
+                    if not piece:
+                        self.close_connection = True
+                        raise Refused(400, "incomplete_upload")
+                    digest.update(piece)
+                    file.write(piece)
+                    left -= len(piece)
+        except BaseException:
+            os.unlink(path)
+            raise
+        return base64.urlsafe_b64encode(digest.digest())[:11].decode(), path
+
+    def correct_line(self, video_id, number):
+        try:
+            text = json.loads(self.read_body(LINK_LIMIT))["text"]
+        except (ValueError, KeyError, TypeError):
+            raise Refused(400, "bad_request")
+        if not isinstance(text, str) or not text.strip() or len(text) > TEXT_LIMIT:
+            raise Refused(400, "bad_request")
+        with EDIT_LOCK:
+            video = self.require_video(video_id)
+            lines = [line for scene in video["scenes"] for line in scene["lines"]]
+            if number >= len(lines):
+                raise Refused(404, "not_found")
+            line = lines[number]
+            words = spread(" ".join(text.split()), line["start"], line["end"])
+            line.update(text="".join(w["text"] for w in words).strip(), words=words)
+            self.store.save_video(video)
+        self.send_json(200, line)
+
+    def send_media(self, path):
+        size = path.stat().st_size
+        asked = RANGE.fullmatch(self.headers.get("Range", ""))
+        first, last = 0, size - 1
+        if asked and asked[1]:
+            first, last = int(asked[1]), min(last, int(asked[2] or last))
+        elif asked and asked[2]:
+            first = max(0, size - int(asked[2]))
+        if first > last:
+            raise Refused(416, "bad_range")
+        self.send_response(206 if asked else 200)
+        self.send_header("Content-Type", MEDIA_KINDS[path.suffix[1:]])
+        self.send_header("Content-Length", str(last - first + 1))
+        self.send_header("Accept-Ranges", "bytes")
+        if asked:
+            self.send_header("Content-Range", f"bytes {first}-{last}/{size}")
+        self.end_headers()
+        with path.open("rb") as file:
+            file.seek(first)
+            left = last - first + 1
+            while left:
+                piece = file.read(min(PIECE, left))
+                if not piece:
+                    break
+                self.wfile.write(piece)
+                left -= len(piece)
+
+    def remove_failed(self, video_id):
+        with FILE_LOCK:
+            if video_id not in self.store.pending_ids() or video_id in self.listener.progress:
+                raise Refused(404, "not_found")
+            self.store.drop_video(video_id)
+        self.send_json(200, {"removed": video_id})
+
     def delete(self):
+        if match := VIDEO_PATH.fullmatch(self.path):
+            return self.remove_failed(match[1])
         match = AUDIO_PATH.fullmatch(self.path)
         if not match:
             raise Refused(404, "not_found")
@@ -238,6 +385,8 @@ def main():
     Handler.hosts = Handler.hosts | {PORT_SUFFIX.sub("", name).lower() for name in options.allow_host}
     Handler.store = Store(options.data)
     server = ThreadingHTTPServer((options.host, options.port), Handler)
+    Handler.store.drop_unfinished()
+    Handler.listener = Listener(Handler.store)
     print(f"http://localhost:{options.port}", flush=True)
     try:
         server.serve_forever()

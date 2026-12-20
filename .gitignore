@@ -1,3 +1,4 @@
 .claude/worktrees/
 __pycache__/
 data/
+.venv

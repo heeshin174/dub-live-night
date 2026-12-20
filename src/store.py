@@ -1,6 +1,10 @@
 import json
 import os
+import shutil
 import tempfile
+
+WAVE_STEP_MS = 20
+UNFINISHED = ".upload"
 
 
 class CorruptVideo(Exception):
@@ -11,6 +15,43 @@ class Store:
     def __init__(self, root):
         self.root = root
         root.mkdir(parents=True, exist_ok=True)
+
+    def drop_unfinished(self):
+        for file in self.root.glob(f"*{UNFINISHED}"):
+            file.unlink()
+
+    def unfinished_file(self):
+        handle, name = tempfile.mkstemp(dir=self.root, suffix=UNFINISHED)
+        return os.fdopen(handle, "wb"), name
+
+    def media_path(self, video_id):
+        return next((self.root / video_id).glob("media.*"), None)
+
+    def add_file(self, video_id, name, kind, title):
+        folder = self.root / video_id
+        folder.mkdir(exist_ok=True)
+        self.save_pending({"id": video_id, "title": title})
+        for earlier in folder.glob("media.*"):
+            earlier.unlink()
+        os.replace(name, folder / f"media.{kind}")
+
+    def pending_ids(self):
+        return sorted(f.parent.name for f in self.root.glob("*/pending.json") if not (f.parent / "video.json").exists())
+
+    def load_pending(self, video_id):
+        try:
+            return json.loads((self.root / video_id / "pending.json").read_text(encoding="utf-8"))
+        except ValueError:
+            return {"id": video_id, "title": video_id, "error": "data_corrupt"}
+
+    def save_pending(self, pending):
+        write_atomically(self.root / pending["id"] / "pending.json", json.dumps(pending, ensure_ascii=False).encode())
+
+    def drop_video(self, video_id):
+        shutil.rmtree(self.root / video_id)
+
+    def drop_pending(self, video_id):
+        (self.root / video_id / "pending.json").unlink(missing_ok=True)
 
     def video_ids(self):
         files = sorted(self.root.glob("*/video.json"), key=lambda f: f.stat().st_mtime, reverse=True)
