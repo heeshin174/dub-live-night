@@ -27,5 +27,6 @@ Open http://localhost:8321. `--port`, `--host` and `--data` change the defaults;
 
 ## Pitfalls
 
+- YouTube's small m4a audio decodes 97 ms late compared with its opus audio, and the file does not say so (2 videos, 2026-12-20). `wave.js` corrects it with `DECODER_DELAY_S`.
 - In fresh browser profiles, most embedded videos stopped after about 40 seconds and would not start later than that (4 of 5 videos, 2026-12-20). It went away in one browser after opening youtube.com there; the same step did not help an automated Chrome. Cause unknown.
 - If captions stop loading, update yt-dlp first.
