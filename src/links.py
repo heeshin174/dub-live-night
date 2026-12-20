@@ -1,7 +1,9 @@
 import base64
 import hashlib
+import ipaddress
 import json
 import re
+import socket
 import tempfile
 from pathlib import Path
 from urllib.parse import urlsplit
@@ -27,9 +29,19 @@ def address_of(link):
         raise ImportRefused("bad_link")
     if parts.scheme not in ("http", "https") or "." not in host or any(c.isspace() or not c.isprintable() for c in link):
         raise ImportRefused("bad_link")
+    require_public(host)
     if X_HOST.fullmatch(host):
         return parts._replace(path=X_MEDIA.sub(r"\1", parts.path)).geturl()
     return address
+
+
+def require_public(host):
+    try:
+        found = {entry[4][0] for entry in socket.getaddrinfo(host, None)}
+    except (socket.gaierror, UnicodeError):
+        raise ImportRefused("site_unreachable")
+    if not all(ipaddress.ip_address(address.split("%")[0]).is_global for address in found):
+        raise ImportRefused("private_link")
 
 
 def ask(url, timeout, *options, launcher=()):
@@ -61,6 +73,7 @@ def link_id(info):
 def download(info, path, limit):
     if "format_id" not in info:
         raise ImportRefused("link_unavailable")
+    require_public(urlsplit(info["url"]).hostname or "")
     with tempfile.TemporaryDirectory() as folder:
         saved = Path(folder) / "info.json"
         saved.write_text(json.dumps(info))

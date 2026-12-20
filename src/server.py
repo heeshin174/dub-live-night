@@ -405,7 +405,7 @@ class Handler(BaseHTTPRequestHandler):
 
 
 def main():
-    parser = argparse.ArgumentParser(description="Solo dubbing practice on YouTube videos.")
+    parser = argparse.ArgumentParser(description="Solo dubbing practice on videos from YouTube, X and other sites, or your own files.")
     parser.add_argument("--host", default="127.0.0.1", help="address to listen on (default: this computer only)")
     parser.add_argument("--port", type=int, default=8321)
     parser.add_argument("--data", type=Path, default=PROJECT / "data", help="folder for scenes and takes")

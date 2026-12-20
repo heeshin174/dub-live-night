@@ -13,6 +13,7 @@ LINK = re.compile(
     r"([A-Za-z0-9_-]{11})(?![A-Za-z0-9_-])"
 )
 HOST = re.compile(r"(?:https?://)?(?:[A-Za-z0-9-]+\.)*(?:youtu\.be|youtube(?:-nocookie)?\.com)(?:[/?#:]|$)", re.IGNORECASE)
+NO_CONNECTION = re.compile(r"^ERROR:.*caused by (?:TransportError|ProxyError|SSLError|CertificateVerifyError|IncompleteRead)\(", re.MULTILINE)
 FETCH_TIMEOUT_S = 120
 AUDIO_TIMEOUT_S = 600
 AUDIO_LIMIT = "300M"
@@ -49,7 +50,7 @@ def run_yt_dlp(url, timeout, *options, launcher=()):
         raise ImportRefused("youtube_unreachable")
     if done.returncode != 0:
         print(done.stderr, flush=True)
-        raise ImportRefused("video_unavailable")
+        raise ImportRefused("youtube_unreachable" if NO_CONNECTION.search(done.stderr) else "video_unavailable")
     return done.stdout
 
 

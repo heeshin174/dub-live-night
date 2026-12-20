@@ -29,6 +29,7 @@ const MESSAGES = {
   yt_dlp_missing: "yt-dlp is not installed on the server.",
   link_unavailable: "No video could be read from this link. The post may have no video, be private or need a login, or the site may not be supported.",
   site_unreachable: "Could not reach the site of this link. Check the connection and try again.",
+  private_link: "Links to this computer or the local network are not read, only sites on the internet.",
   player_failed: "YouTube stopped the player. Opening youtube.com once in this browser and reloading may help.",
   file_unplayable: "This browser cannot play that file. Use an MP4 (H.264) or WebM video.",
   file_failed: "The video file could not be played.",
