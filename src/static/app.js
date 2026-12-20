@@ -175,7 +175,7 @@ async function playDub({ from, to, cast, solo }, onFrame, onEnd) {
     const ready = (l) => buffers.get(l.number) instanceof AudioBuffer;
     player.silence(solo || Boolean(line && ready(line)));
     if (!player.isPlaying()) hush();
-    else if (!player.isSeeking()) {
+    else if (from === 0 || !player.isSeeking()) {
       const due = cast.filter((l) => dubbed(l) && !cued.has(l) && position >= l.start - CUE_MS && position < l.end && ready(l));
       for (const l of due) {
         cued.add(l);
