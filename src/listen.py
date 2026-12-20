@@ -37,15 +37,18 @@ def read_sound(path):
         codec = stream.codec_context.name
         if codec not in BROWSER_SOUND and not codec.startswith("pcm_"):
             raise UnplayableSound(codec)
-        begins = (container.start_time or 0) / av.time_base
+        begins = min(0, container.start_time or 0) / av.time_base
         pieces, end = [], 0
-        resampler = av.AudioResampler(format="s16", layout="mono", rate=RATE)
+        resampler, kind = None, None
         for packet in container.demux(stream):
             try:
                 frames = packet.decode()
             except av.error.InvalidDataError:
                 continue
             for frame in frames:
+                if kind != (frame.format.name, frame.layout.name, frame.sample_rate):
+                    kind = (frame.format.name, frame.layout.name, frame.sample_rate)
+                    resampler = av.AudioResampler(format="s16", layout="mono", rate=RATE)
                 at = end if frame.time is None else round((frame.time - begins) * RATE)
                 if abs(at - end) < DRIFT:
                     at = end
@@ -54,8 +57,8 @@ def read_sound(path):
                     pieces.append((max(0, at), samples))
                     at += len(samples)
                 end = at
-        length = end if container.duration is None else round(container.duration / av.time_base * RATE)
-    sound = numpy.zeros(max(0, length), dtype=numpy.int16)
+        length = max(end, round((container.duration or 0) / av.time_base * RATE))
+    sound = numpy.zeros(length, dtype=numpy.int16)
     for at, samples in pieces:
         room = sound[at : at + len(samples)]
         room[:] = samples[: len(room)]

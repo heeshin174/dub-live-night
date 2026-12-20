@@ -311,8 +311,9 @@ async function homeScreen(here) {
     if (here !== visit) return;
     const items = await api("/api/videos").catch(report);
     if (here !== visit) return;
-    if (items) list(items);
-    else timer = setTimeout(refresh, LISTEN_CHECK_MS);
+    if (items) return list(items);
+    clearTimeout(timer);
+    timer = setTimeout(refresh, LISTEN_CHECK_MS);
   };
   list(videos);
   screen.replaceChildren(
