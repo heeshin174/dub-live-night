@@ -43,6 +43,7 @@ LINK_LIMIT = 4_000
 TAKE_LIMIT = 5_000_000
 WAVE_LIMIT = 5_000_000
 IMPORT_LOCK = threading.Lock()
+DOWNLOAD_LOCKS = {}
 AUDIO_LOCKS = {}
 EDIT_LOCK = threading.Lock()
 FILE_LOCK = threading.Lock()
@@ -62,7 +63,10 @@ class Refused(Exception):
 def import_video(store, listener, link, language):
     video_id = video_id_from(link)
     if video_id is None:
-        return import_link(store, listener, link)
+        info = fetch_link_info(link)
+        if info["extractor_key"] != "Youtube":
+            return import_link(store, listener, info)
+        video_id = info["id"]
     with IMPORT_LOCK:
         if store.load_video(video_id) is None:
             info = fetch_info(video_id)
@@ -78,12 +82,11 @@ def import_video(store, listener, link, language):
     return video_id
 
 
-def import_link(store, listener, link):
+def import_link(store, listener, info):
     if not installed():
         raise ImportRefused("listen_missing")
-    info = fetch_link_info(link)
     video_id = link_id(info)
-    with IMPORT_LOCK:
+    with DOWNLOAD_LOCKS.setdefault(video_id, threading.Lock()):
         if store.load_video(video_id) is None and video_id not in listener.progress:
             room = min(FILE_LIMIT, shutil.disk_usage(store.root).free - SPARE_DISK)
             if room <= 0:

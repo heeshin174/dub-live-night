@@ -31,7 +31,9 @@ def ask(url, timeout, *options, launcher=()):
 
 def fetch_link_info(link):
     info = json.loads(ask(address_of(link), FETCH_TIMEOUT_S, "-J", "-f", PLAYABLE))
-    if info.get("_type", "video") != "video":
+    if info.get("_type") == "playlist":
+        info = next(iter(info.get("entries") or []), {})
+    if info.get("_type", "video") != "video" or "id" not in info:
         raise ImportRefused("link_unavailable")
     if info.get("is_live") or info.get("live_status") in ("is_live", "is_upcoming"):
         raise ImportRefused("live_video")
@@ -39,7 +41,8 @@ def fetch_link_info(link):
 
 
 def link_id(info):
-    key = f"{info['extractor_key']}:{info['id']}".encode()
+    name = info["webpage_url"] if info["extractor_key"] == "Generic" else info["id"]
+    key = f"{info['extractor_key']}:{name}".encode()
     return base64.urlsafe_b64encode(hashlib.sha256(key).digest())[:11].decode()
 
 
@@ -52,6 +55,6 @@ def download(info, path, limit):
             "--no-progress", "--no-part", "--force-overwrites", "--max-filesize", str(limit), "-o", path,
             launcher=LOW_PRIORITY,
         )
-    if not Path(path).stat().st_size:
+    if not Path(path).is_file():
         raise ImportRefused("too_large")
     return info["ext"]
