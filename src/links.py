@@ -16,6 +16,7 @@ PLAYABLE = f"b[ext=mp4][vcodec^=?avc1]{WHOLE_FILE}/b[ext=webm]{WHOLE_FILE}"
 PAGE_EXTRACTORS = {"Generic", "HTML5MediaEmbed", "QuotedHTML"}
 X_HOST = re.compile(r"(?:www\.|m\.|mobile\.)?(?:x|twitter)\.com")
 X_MEDIA = re.compile(r"(/(?:[^/]+/)?status(?:es)?/\d+)/(?:video|photo)/\d+/?$")
+LOCAL_NAME = re.compile(r"(?:.*\.)?(?:localhost|local|internal|lan|home\.arpa)\.?", re.IGNORECASE)
 REFUSALS = {"youtube_unreachable": "site_unreachable", "video_unavailable": "link_unavailable"}
 
 
@@ -37,10 +38,13 @@ def address_of(link):
 
 def require_public(host):
     try:
-        found = {entry[4][0] for entry in socket.getaddrinfo(host, None)}
-    except (socket.gaierror, UnicodeError):
-        raise ImportRefused("site_unreachable")
-    if not all(ipaddress.ip_address(address.split("%")[0]).is_global for address in found):
+        address = ipaddress.ip_address(host)
+    except ValueError:
+        try:
+            address = ipaddress.ip_address(socket.inet_aton(host))
+        except OSError:
+            address = None
+    if (address and not address.is_global) or LOCAL_NAME.fullmatch(host):
         raise ImportRefused("private_link")
 
 
