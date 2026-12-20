@@ -1,0 +1,14 @@
+#!/usr/bin/env bash
+set -euo pipefail
+cd "$(dirname "$0")"
+standards="${DEV_STANDARDS:-$HOME/dev-standards}"
+if [ ! -f "$standards/lint/common_lint.py" ]; then
+  echo "dev-standards not found at $standards: git clone https://github.com/heeshin174/dev-standards ~/dev-standards" >&2
+  exit 2
+fi
+python3 "$standards/lint/common_lint.py" . --no-comments --require-wide --exclude ".claude/worktrees/*" --exclude "data/*"
+git ls-files -z --cached --others --exclude-standard '*.py' | xargs -0 -r python3 -c 'import ast, sys; [ast.parse(open(p).read(), p) for p in sys.argv[1:]]'
+git ls-files -z --cached --others --exclude-standard '*.js' | while IFS= read -r -d '' file; do
+  node --input-type=module --check < "$file"
+done
+echo "gate OK"
