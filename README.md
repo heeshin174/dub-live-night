@@ -1,6 +1,6 @@
 # dub-live-night
 
-Self-hosted, single-player dubbing practice for language learning. Paste a YouTube link, dub it line by line in short scenes, then watch the whole video with your own voice. The look and the core loop follow the Steam game Dub Night Live.
+Self-hosted, single-player dubbing practice for language learning. Paste a YouTube link or add a video file, dub it line by line in short scenes, then watch the whole video with your own voice. The look and the core loop follow the Steam game Dub Night Live.
 
 ## Run
 
@@ -10,18 +10,31 @@ Needs Python 3.10+ and [yt-dlp](https://github.com/yt-dlp/yt-dlp) on the `PATH`.
 python3 src/server.py
 ```
 
-Open http://localhost:8321. `--port`, `--host` and `--data` change the defaults; scenes, waves and takes are stored in `data/`.
+Open http://localhost:8321. `--port`, `--host` and `--data` change the defaults; scenes, waves, takes and added video files are stored in `data/`.
+
+### Your own video files
+
+A file has no captions, so [Whisper](https://github.com/SYSTRAN/faster-whisper) writes the lines on this computer. Install it once, in the folder of the app (about 400 MB):
+
+```sh
+python3 -m venv .venv
+.venv/bin/pip install -r requirements-listen.txt
+```
+
+The first video also downloads a speech model from Hugging Face (small 464 MB, base 142 MB). Nothing of the video leaves the computer. Without this step everything else works.
 
 ## Flow
 
-1. Paste a link. Captions become lines of at most 8 seconds and scenes of at most 2 minutes, cut at chapters and pauses.
-2. For each line: hear the original, record while the muted picture plays, listen back, retake.
+1. Paste a link, or add a file and wait for Whisper. The words become lines of at most 8 seconds and scenes of at most 2 minutes, cut at chapters and pauses.
+2. For each line: hear the original, record while the muted picture plays, listen back, retake. A wrong text can be corrected; the timing of the line stays.
 3. Watch the scene, go on to the next one, and finally replay the whole video. Lines without a take keep the original voice.
 
 ## Decisions
 
 - **YouTube's player, only the sound is downloaded.** The picture and sound you hear come from YouTube's player. The app downloads the audio once per video, makes the wave of the original in the browser while nothing is playing or recording, 10 seconds of sound at a time to save memory, saves it (`wave.bin`, one loudness byte per 20 ms) and then deletes the audio. Until the wave is saved the audio stays in `data/`, so a reload does not download it again. No ffmpeg needed. The cost: the whole soundtrack, music included, is silent during your lines, and videos that block embedding cannot be used.
-- **Captions are the script.** Human captions in the spoken language win over automatic ones. When YouTube does not say which language is spoken, the app asks. Videos without captions are refused.
+- **Captions are the script.** Human captions in the spoken language win over automatic ones. When YouTube does not say which language is spoken, the app asks. YouTube videos without captions are refused.
+- **Whisper: accurate up to 10 minutes, fast above.** Measured on an i3-5005U with 3 minutes of one clear speaker (2026-12-20): `small` took 1.5 times the length and got about 1 word in 100 wrong, `base` took 0.5 times and got about 3 in 100 wrong. Files are listened to one at a time, at low priority, in a process of their own that ends with the server; an interrupted file starts again with the next start.
+- **The browser plays the file as it is.** Nothing is converted, so the app refuses a file this browser cannot play before uploading it. The same file added twice opens the same dub.
 - **A video is split once.** Takes belong to line numbers, so pasting the same link again opens the existing dub.
 - **No login.** The server listens on this computer only. To use it from another device, put it behind HTTPS with access control and start it with `--allow-host <name>`: browsers allow the microphone only on localhost or HTTPS, and requests for unknown host names are refused.
 
@@ -29,4 +42,5 @@ Open http://localhost:8321. `--port`, `--host` and `--data` change the defaults;
 
 - YouTube's small m4a audio (HE-AAC) decodes 97 ms late compared with its opus audio, and the file does not say so (2 videos, 2026-12-20). `wave.js` corrects it with `DECODER_DELAY_S`, so `youtube.py` accepts only that format.
 - In fresh browser profiles, most embedded videos stopped after about 40 seconds and would not start later than that (4 of 5 videos, 2026-12-20). It went away in one browser after opening youtube.com there; the same step did not help an automated Chrome. Cause unknown.
+- `faster-whisper` 1.2.1 fails with `av` 19 (`metadata_errors`), so `requirements-listen.txt` pins 17.1.0.
 - If captions stop loading, update yt-dlp first.

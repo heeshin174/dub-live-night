@@ -1,9 +1,13 @@
+import { ownPlayer } from "./ownplayer.js";
+
 const PLAYER_ERRORS = { 2: "bad_link", 5: "player_failed", 100: "video_unavailable", 101: "embed_blocked", 150: "embed_blocked", 153: "embed_blocked" };
 
 const SEEK_REACH_MS = 1500;
 const STARTED_STATES = [1, 2, 3];
 
 let player = null;
+let youtube = null;
+let wanted = null;
 let loading = null;
 let cued = null;
 let anchor = { reported: 0, wall: 0 };
@@ -26,12 +30,12 @@ function loadApi() {
 }
 
 function hideCaptions() {
-  player.unloadModule("captions");
+  youtube.unloadModule("captions");
 }
 
 function createPlayer(videoId) {
   return new Promise((resolve) => {
-    player = new YT.Player("player", {
+    youtube = new YT.Player("player", {
       videoId,
       width: "100%",
       height: "100%",
@@ -46,13 +50,37 @@ function createPlayer(videoId) {
   });
 }
 
-export async function show(videoId) {
+export async function show({ id, source }) {
+  wanted = id;
+  document.getElementById("own").hidden = source !== "file";
+  document.getElementById("player").hidden = source === "file";
+  if (source === "file") showOwn(id);
+  else await showYouTube(id);
+}
+
+function showOwn(id) {
+  const element = document.getElementById("own");
+  const address = `/media/${id}`;
+  if (element.getAttribute("src") !== address) {
+    element.onerror = () => listener.error("file_failed");
+    element.src = address;
+  }
+  youtube?.pauseVideo?.();
+  seek = null;
+  player = ownPlayer(element, listener.error);
+}
+
+async function showYouTube(videoId) {
+  document.getElementById("own").pause();
   if (!loading) {
     cued = videoId;
     loading = loadApi().then(() => createPlayer(videoId));
     loading.catch(() => { loading = null; });
   }
   await loading;
+  if (wanted !== videoId) return;
+  if (player !== youtube) seek = null;
+  player = youtube;
   if (cued !== videoId) {
     cued = videoId;
     player.cueVideoById(videoId);

@@ -1,4 +1,5 @@
 import * as player from "./player.js";
+import { checkPlayable } from "./ownplayer.js";
 import * as voice from "./voice.js";
 import { STEP_MS, waveOf } from "./wave.js";
 
@@ -13,6 +14,7 @@ const TICK_MS = 15;
 const PREFETCH_MS = 20000;
 const STALL_MS = 250;
 const QUIET_LEVEL = 25;
+const LISTEN_CHECK_MS = 2000;
 const MESSAGES = {
   bad_link: "That is not a YouTube video link.",
   video_unavailable: "YouTube does not offer this video. It may be private, removed or age-restricted.",
@@ -23,6 +25,13 @@ const MESSAGES = {
   youtube_unreachable: "Could not reach YouTube. Check the connection and try again.",
   yt_dlp_missing: "yt-dlp is not installed on the server.",
   player_failed: "YouTube stopped the player. Opening youtube.com once in this browser and reloading may help.",
+  file_unplayable: "This browser cannot play that file. Use an MP4 (H.264) or WebM video.",
+  file_failed: "The video file could not be played.",
+  too_large: "That file is too large.",
+  disk_full: "There is not enough free disk space for that file.",
+  listen_missing: "Whisper is not installed yet, so the app cannot write the lines. The README says how to add it.",
+  listen_failed: "The lines could not be written. Add the file again to retry; the server log has the reason.",
+  no_speech: "No speech was found in this video.",
   data_corrupt: "The saved file of this video is damaged.",
   insecure_page: "The browser only allows the microphone on localhost or HTTPS.",
   server_unreachable: "Could not reach the app server. Check that it is still running.",
@@ -215,6 +224,38 @@ function progress(done, total) {
   return h("div", { class: "meter" }, h("i", { class: done === total ? "full" : "", style: { width: `${(100 * done) / total}%` } }));
 }
 
+function fileButton(added) {
+  const input = h("input", { type: "file", accept: "video/*,.mkv", "aria-label": "Video file", hidden: true });
+  const button = h("button", { type: "button", class: "own" }, "Or add a video file");
+  button.onclick = async () => {
+    try {
+      const { installed } = await api("/api/listener");
+      if (!installed) throw new Error("listen_missing");
+      input.click();
+    } catch (error) {
+      report(error);
+    }
+  };
+  input.onchange = async () => {
+    const [file] = input.files;
+    input.value = "";
+    if (!file) return;
+    button.disabled = true;
+    button.textContent = "Adding the file…";
+    try {
+      await checkPlayable(file);
+      await api(`/api/files?name=${encodeURIComponent(file.name)}`, { method: "POST", headers: { "Content-Type": "application/octet-stream" }, body: file });
+      await added();
+    } catch (error) {
+      report(error);
+    } finally {
+      button.disabled = false;
+      button.textContent = "Or add a video file";
+    }
+  };
+  return h("div", null, button, input);
+}
+
 async function homeScreen(here) {
   const videos = await api("/api/videos");
   if (here !== visit) return;
@@ -244,10 +285,25 @@ async function homeScreen(here) {
       submit.textContent = "Make scenes";
     }
   };
+  const heading = h("h2", null, "My dubs");
+  const grid = h("div", { class: "grid" });
+  let timer = null;
+  const list = (items) => {
+    clearTimeout(timer);
+    heading.hidden = !items.length;
+    grid.replaceChildren(...items.map((item) => videoCard(item, refresh)));
+    if (items.some((item) => "listening" in item && !item.error)) timer = setTimeout(refresh, LISTEN_CHECK_MS);
+  };
+  const refresh = async () => {
+    if (here !== visit) return;
+    const items = await api("/api/videos").catch(report);
+    if (here === visit && items) list(items);
+  };
+  list(videos);
   screen.replaceChildren(
-    h("div", { class: "hero" }, h("h1", null, "Take the ", h("b", null, "mic")), form),
-    ...(videos.length ? [h("h2", null, "My dubs")] : []),
-    h("div", { class: "grid" }, ...videos.map(videoCard)),
+    h("div", { class: "hero" }, h("h1", null, "Take the ", h("b", null, "mic")), form, fileButton(refresh)),
+    heading,
+    grid,
     h("p", { class: "storage" }, "Your takes are saved on the computer that runs this app."));
 }
 
@@ -259,10 +315,21 @@ function languageName(code) {
   }
 }
 
-function videoCard(item) {
-  if (item.error) return h("div", { class: "card" }, h("h3", null, item.id), h("p", null, MESSAGES[item.error]));
+function videoCard(item, refresh) {
+  if (item.error) {
+    const remove = () => api(`/api/videos/${item.id}`, { method: "DELETE" }).catch(report).then(refresh);
+    return h("div", { class: "card" }, h("h3", null, item.title ?? item.id), h("p", null, MESSAGES[item.error]),
+      ...("listening" in item ? [h("button", { type: "button", onclick: remove }, "Remove")] : []));
+  }
+  if ("listening" in item) {
+    const percent = Math.floor(item.listening * 100);
+    return h("div", { class: "card" }, h("h3", null, item.title),
+      h("p", null, percent ? `Writing the lines… ${percent}%` : "Getting ready to listen…"), progress(percent, 100));
+  }
   return h("a", { class: "card", href: `#/${item.id}` },
-    h("img", { src: `https://i.ytimg.com/vi/${item.id}/mqdefault.jpg`, alt: "", loading: "lazy" }),
+    item.source === "file"
+      ? h("video", { src: `/media/${item.id}#t=1`, preload: "metadata", muted: true, "aria-hidden": "true" })
+      : h("img", { src: `https://i.ytimg.com/vi/${item.id}/mqdefault.jpg`, alt: "", loading: "lazy" }),
     h("h3", null, item.title),
     h("p", null, `${clock(item.duration)} · ${item.scenes} scenes · ${item.takes}/${item.lines} lines`),
     progress(item.takes, item.lines));
@@ -360,6 +427,33 @@ function drawWave(canvas, line, peaks, position) {
   pen.fillRect(x(position - line.start), 0, 3 * devicePixelRatio, height);
 }
 
+function correctLine(line) {
+  if (booth.phase !== "idle") return;
+  stop();
+  const here = visit;
+  const shown = booth.lyric.el;
+  const text = h("input", { type: "text", value: line.text, maxLength: 500, required: true, "aria-label": "Text of the line", autocomplete: "off" });
+  const save = h("button", { type: "submit", class: "gold" }, "Save");
+  const close = () => form.replaceWith(shown);
+  const form = h("form", { class: "lyric correction" }, text, save, h("button", { type: "button", onclick: close }, "Cancel"));
+  text.onkeydown = (event) => { if (event.key === "Escape") close(); };
+  form.onsubmit = async (event) => {
+    event.preventDefault();
+    if (save.disabled) return;
+    save.disabled = true;
+    try {
+      const { text: corrected, words } = await api(`/api/videos/${video.id}/lines/${line.number}`, { method: "PUT", body: JSON.stringify({ text: text.value }) });
+      Object.assign(line, { text: corrected, words });
+      if (here === visit) route();
+    } catch (error) {
+      save.disabled = false;
+      report(error);
+    }
+  };
+  shown.replaceWith(form);
+  text.focus();
+}
+
 async function recordScreen(line) {
   header("record");
   const scene = video.scenes[line.scene];
@@ -377,7 +471,9 @@ async function recordScreen(line) {
   const last = number === scene.lines.length - 1;
   const finish = () => { if (booth.phase !== "saving") location.hash = `#/${video.id}/watch/${line.scene}`; };
   controls.replaceChildren(
-    h("p", { class: "where" }, `Scene ${line.scene + 1} of ${video.scenes.length}`, h("b", null, `Line ${number + 1} / ${scene.lines.length}`)),
+    h("p", { class: "where" }, `Scene ${line.scene + 1} of ${video.scenes.length}`,
+      h("button", { type: "button", class: "correct", onclick: () => correctLine(line) }, "Correct the text"),
+      h("b", null, `Line ${number + 1} / ${scene.lines.length}`)),
     booth.lyric.el,
     booth.wave,
     h("div", { class: "row center" }, booth.original, booth.record, booth.mine),
@@ -671,7 +767,7 @@ async function route() {
     if (!id) return await homeScreen(here);
     if (!onStage) return scenesScreen();
     controls.replaceChildren(h("p", { class: "where" }, "Loading the player…"));
-    await player.show(id);
+    await player.show(video);
     if (here !== visit) return;
     if (page === "record") await recordScreen(lines[index] ?? nextLine());
     else watchScreen(index === undefined ? null : Number(index));
