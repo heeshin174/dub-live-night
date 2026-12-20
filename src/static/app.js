@@ -310,18 +310,22 @@ function peaksOf(samples, count) {
   });
 }
 
-function drawWave(canvas, peaks, playhead) {
+function drawWave(canvas, line, peaks, position) {
   const width = (canvas.width = canvas.clientWidth * devicePixelRatio);
   const height = (canvas.height = canvas.clientHeight * devicePixelRatio);
   const pen = canvas.getContext("2d");
+  const total = takeLength(line);
+  const x = (elapsed) => ((elapsed + PREROLL_MS) / (PREROLL_MS + total)) * width;
   pen.fillStyle = "#35e0ff";
   for (const { at, peak } of peaks) {
     const size = Math.max(2, Math.min(1, peak * 1.6) * height * 0.9);
-    pen.fillRect(at * width, (height - size) / 2, 2 * devicePixelRatio, size);
+    pen.fillRect(x(at * total), (height - size) / 2, 2 * devicePixelRatio, size);
   }
-  if (playhead === null) return;
+  pen.fillStyle = "#ffffff";
+  for (const mark of [0, line.end - line.start]) pen.fillRect(x(mark), 0, 2 * devicePixelRatio, height);
+  if (position === null) return;
   pen.fillStyle = "#ff2e55";
-  pen.fillRect(playhead * width, 0, 2 * devicePixelRatio, height);
+  pen.fillRect(x(position - line.start), 0, 3 * devicePixelRatio, height);
 }
 
 async function recordScreen(line) {
@@ -363,7 +367,7 @@ async function recordScreen(line) {
     const buffer = await loadBuffer(line);
     if (here !== visit || booth.phase === "recording") return;
     booth.peaks = peaksOf(buffer.getChannelData(0), 120);
-    drawWave(booth.wave, booth.peaks, null);
+    drawWave(booth.wave, line, booth.peaks, null);
   }
 }
 
@@ -377,7 +381,10 @@ function setPhase(phase) {
   booth.original.disabled = recording || saving || opening;
   booth.mine.disabled = recording || saving || opening || !dubbed(booth.line);
   $("frame").className = recording ? "live" : "";
-  if (phase === "idle") booth.lyric.draw(0);
+  if (phase === "idle") {
+    booth.lyric.draw(0);
+    drawWave(booth.wave, booth.line, booth.peaks, null);
+  }
 }
 
 function takeLength(line) {
@@ -385,11 +392,12 @@ function takeLength(line) {
 }
 
 function hearOriginal() {
-  const { line } = booth;
+  const { line, wave } = booth;
   if (booth.original.disabled) return;
   start(Math.max(0, line.start - 200), (position) => {
     if (position >= line.end + 200 || player.hasEnded()) return stop();
     booth.lyric.draw(position);
+    drawWave(wave, line, booth.peaks, position);
   }, () => setPhase("idle"));
 }
 
@@ -398,10 +406,9 @@ async function hearMine() {
   if (booth.mine.disabled) return;
   await playDub({ from: Math.max(0, line.start - TAKE_LEAD_MS), to: line.end + TAIL_MS, cast: [line], solo: true }, (position) => {
     booth.lyric.draw(position);
-    drawWave(wave, booth.peaks, (position - line.start) / takeLength(line));
+    drawWave(wave, line, booth.peaks, position);
   }, () => {
     setPhase("idle");
-    drawWave(wave, booth.peaks, null);
   });
 }
 
@@ -455,14 +462,13 @@ function recordLine() {
     }
     reached = position - line.start;
     booth.lyric.draw(position);
-    drawWave(wave, booth.peaks, Math.max(0, reached / total));
+    drawWave(wave, line, booth.peaks, position);
     if (reached >= total || player.hasEnded()) booth.finish();
   }, () => {
     voice.cancelCapture();
     if (booth.saving) return;
     booth.peaks = previous;
     setPhase("idle");
-    drawWave(wave, previous, null);
   });
   voice.startCapture((peak) => {
     if (started !== null) booth.peaks.push({ at: ((voice.audio.currentTime - started) * 1000) / total, peak });
@@ -501,7 +507,6 @@ async function saveTake(line, samples, previous) {
     return;
   }
   setPhase("idle");
-  drawWave(mine.wave, mine.peaks, null);
 }
 
 function watchScreen(index) {
