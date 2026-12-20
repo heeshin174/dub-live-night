@@ -1,7 +1,10 @@
 import json
+import os
 import re
 import subprocess
+import tempfile
 import urllib.request
+from pathlib import Path
 
 VIDEO_ID = re.compile(r"[A-Za-z0-9_-]{11}")
 LINK = re.compile(
@@ -10,6 +13,9 @@ LINK = re.compile(
     r"([A-Za-z0-9_-]{11})(?![A-Za-z0-9_-])"
 )
 FETCH_TIMEOUT_S = 120
+AUDIO_TIMEOUT_S = 600
+AUDIO_LIMIT = "300M"
+LOW_PRIORITY = ["nice", "-n", "19"] if os.name == "posix" else []
 
 
 class ImportRefused(Exception):
@@ -26,13 +32,13 @@ def video_id_from(link):
     return match.group(1)
 
 
-def fetch_info(video_id):
+def run_yt_dlp(video_id, timeout, *options, launcher=()):
     command = [
-        "yt-dlp", "--ignore-config", "--no-playlist", "--skip-download", "--ignore-no-formats-error", "-J",
+        *launcher, "yt-dlp", "--ignore-config", "--no-playlist", *options,
         "--", f"https://www.youtube.com/watch?v={video_id}",
     ]
     try:
-        done = subprocess.run(command, capture_output=True, text=True, timeout=FETCH_TIMEOUT_S)
+        done = subprocess.run(command, capture_output=True, text=True, timeout=timeout)
     except FileNotFoundError:
         raise ImportRefused("yt_dlp_missing")
     except subprocess.TimeoutExpired:
@@ -40,7 +46,11 @@ def fetch_info(video_id):
     if done.returncode != 0:
         print(done.stderr, flush=True)
         raise ImportRefused("video_unavailable")
-    info = json.loads(done.stdout)
+    return done.stdout
+
+
+def fetch_info(video_id):
+    info = json.loads(run_yt_dlp(video_id, FETCH_TIMEOUT_S, "--skip-download", "--ignore-no-formats-error", "-J"))
     if not info.get("duration") and not info.get("live_status"):
         raise ImportRefused("video_unavailable")
     if info.get("playable_in_embed") is False:
@@ -48,6 +58,19 @@ def fetch_info(video_id):
     if info.get("live_status") in ("is_live", "is_upcoming", "post_live"):
         raise ImportRefused("live_video")
     return info
+
+
+def fetch_audio(video_id):
+    with tempfile.TemporaryDirectory() as folder:
+        file = Path(folder) / "audio.m4a"
+        run_yt_dlp(
+            video_id, AUDIO_TIMEOUT_S, "--no-progress", "--fixup", "never", "--max-filesize", AUDIO_LIMIT,
+            "-S", "lang,+size,+br", "-f", "ba[ext=m4a][acodec=mp4a.40.5][protocol=https][format_id!*=drc]", "-o", str(file),
+            launcher=LOW_PRIORITY,
+        )
+        if not file.exists():
+            raise ImportRefused("audio_unavailable")
+        return file.read_bytes()
 
 
 def pick_track(info, language):

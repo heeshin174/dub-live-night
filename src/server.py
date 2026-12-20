@@ -1,5 +1,6 @@
 import argparse
 import json
+import math
 import re
 import threading
 import traceback
@@ -8,7 +9,7 @@ from pathlib import Path
 
 from scenes import build_lines, build_scenes, parse_words
 from store import CorruptVideo, Store
-from youtube import VIDEO_ID, ImportRefused, fetch_info, fetch_track, pick_track, video_id_from
+from youtube import VIDEO_ID, ImportRefused, fetch_audio, fetch_info, fetch_track, pick_track, video_id_from
 
 PROJECT = Path(__file__).resolve().parent.parent
 STATIC = Path(__file__).resolve().parent / "static"
@@ -19,13 +20,19 @@ PAGES = {
     "/player.js": ("player.js", "text/javascript; charset=utf-8"),
     "/voice.js": ("voice.js", "text/javascript; charset=utf-8"),
     "/capture.js": ("capture.js", "text/javascript; charset=utf-8"),
+    "/wave.js": ("wave.js", "text/javascript; charset=utf-8"),
 }
 VIDEO_PATH = re.compile(rf"/api/videos/({VIDEO_ID.pattern})")
 TAKE_PATH = re.compile(rf"/api/videos/({VIDEO_ID.pattern})/takes/(\d{{1,5}})")
+AUDIO_PATH = re.compile(rf"/api/videos/({VIDEO_ID.pattern})/audio")
+WAVE_PATH = re.compile(rf"/api/videos/({VIDEO_ID.pattern})/wave")
 PORT_SUFFIX = re.compile(r":\d+$")
 LINK_LIMIT = 4_000
 TAKE_LIMIT = 5_000_000
+WAVE_LIMIT = 5_000_000
+WAVE_STEP_MS = 20
 IMPORT_LOCK = threading.Lock()
+AUDIO_LOCKS = {}
 
 
 class Refused(Exception):
@@ -50,6 +57,20 @@ def import_video(store, link, language):
                 "scenes": build_scenes(lines, info.get("chapters") or []),
             })
     return video_id
+
+
+def audio_lock(video_id):
+    return AUDIO_LOCKS.setdefault(video_id, threading.Lock())
+
+
+def original_audio(store, video_id):
+    with audio_lock(video_id):
+        if store.wave_path(video_id).exists():
+            raise Refused(409, "wave_ready")
+        path = store.audio_path(video_id)
+        if not path.exists():
+            store.save_audio(video_id, fetch_audio(video_id))
+        return path.read_bytes()
 
 
 def summary(store, video_id):
@@ -84,6 +105,9 @@ class Handler(BaseHTTPRequestHandler):
     def do_PUT(self):
         self.answer(self.put)
 
+    def do_DELETE(self):
+        self.answer(self.delete)
+
     def answer(self, action):
         try:
             if PORT_SUFFIX.sub("", self.headers.get("Host", "")).lower() not in self.hosts:
@@ -111,20 +135,33 @@ class Handler(BaseHTTPRequestHandler):
             return self.send_json(200, [summary(self.store, i) for i in self.store.video_ids()])
         if match := VIDEO_PATH.fullmatch(self.path):
             video = self.require_video(match[1])
-            return self.send_json(200, {**video, "takes": self.store.take_numbers(match[1])})
+            return self.send_json(200, {
+                **video,
+                "takes": self.store.take_numbers(match[1]),
+                "wave": self.store.wave_path(match[1]).exists(),
+            })
         if match := TAKE_PATH.fullmatch(self.path):
             path = self.store.take_path(match[1], int(match[2]))
             if path.exists():
                 return self.send_body(200, "audio/wav", path.read_bytes())
+        if match := WAVE_PATH.fullmatch(self.path):
+            path = self.store.wave_path(match[1])
+            if path.exists():
+                return self.send_body(200, "application/octet-stream", path.read_bytes())
         raise Refused(404, "not_found")
 
     def post(self):
-        if self.path != "/api/videos":
+        match = AUDIO_PATH.fullmatch(self.path)
+        if self.path != "/api/videos" and not match:
             raise Refused(404, "not_found")
         if self.headers.get_content_type() != "application/json":
             raise Refused(415, "json_required")
+        body = self.read_body(LINK_LIMIT)
+        if match:
+            self.require_video(match[1])
+            return self.send_body(200, "audio/mp4", original_audio(self.store, match[1]))
         try:
-            request = json.loads(self.read_body(LINK_LIMIT))
+            request = json.loads(body)
             link, language = request["link"], request.get("language")
         except (ValueError, KeyError, TypeError, AttributeError):
             raise Refused(400, "bad_request")
@@ -133,6 +170,13 @@ class Handler(BaseHTTPRequestHandler):
         self.send_json(200, {"id": import_video(self.store, link, language)})
 
     def put(self):
+        if match := WAVE_PATH.fullmatch(self.path):
+            wave = self.read_body(WAVE_LIMIT)
+            if len(wave) != math.ceil(self.require_video(match[1])["duration"] / WAVE_STEP_MS):
+                raise Refused(400, "bad_request")
+            with audio_lock(match[1]):
+                self.store.save_wave(match[1], wave)
+            return self.send_json(200, {"wave": True})
         match = TAKE_PATH.fullmatch(self.path)
         if not match:
             raise Refused(404, "not_found")
@@ -144,6 +188,15 @@ class Handler(BaseHTTPRequestHandler):
             raise Refused(400, "wav_required")
         self.store.save_take(match[1], line, audio)
         self.send_json(200, {"line": line})
+
+    def delete(self):
+        match = AUDIO_PATH.fullmatch(self.path)
+        if not match:
+            raise Refused(404, "not_found")
+        self.require_video(match[1])
+        with audio_lock(match[1]):
+            self.store.drop_audio(match[1])
+        self.send_json(200, {"audio": False})
 
     def require_video(self, video_id):
         video = self.store.load_video(video_id)

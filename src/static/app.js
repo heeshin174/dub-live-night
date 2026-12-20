@@ -1,5 +1,6 @@
 import * as player from "./player.js";
 import * as voice from "./voice.js";
+import { STEP_MS, waveOf } from "./wave.js";
 
 const PREROLL_MS = 1500;
 const TAIL_MS = 600;
@@ -11,6 +12,7 @@ const TAKE_LEAD_MS = 600;
 const TICK_MS = 15;
 const PREFETCH_MS = 20000;
 const STALL_MS = 250;
+const QUIET_LEVEL = 25;
 const MESSAGES = {
   bad_link: "That is not a YouTube video link.",
   video_unavailable: "YouTube does not offer this video. It may be private, removed or age-restricted.",
@@ -24,6 +26,7 @@ const MESSAGES = {
   data_corrupt: "The saved file of this video is damaged.",
   insecure_page: "The browser only allows the microphone on localhost or HTTPS.",
   server_unreachable: "Could not reach the app server. Check that it is still running.",
+  wave_failed: "The wave of the original could not be made. Recording works without it. Reload the page to try again.",
   take_missing: "A saved take could not be loaded.",
   NotAllowedError: "Microphone access is blocked. Allow it in the browser and try again.",
   NotFoundError: "No microphone found.",
@@ -49,6 +52,8 @@ let buffers = new Map();
 const dubs = new Map();
 let activity = null;
 let booth = null;
+const waves = new Map();
+let waveJob = null;
 let keys = {};
 let noticeTimer = 0;
 let visit = 0;
@@ -310,17 +315,44 @@ function peaksOf(samples, count) {
   });
 }
 
+function drawOriginal(pen, line, x, busy) {
+  const { width, height } = pen.canvas;
+  const wave = waves.get(video.id);
+  if (!wave && !busy) {
+    pen.fillStyle = "#a6abdc";
+    pen.font = `${13 * devicePixelRatio}px sans-serif`;
+    pen.textAlign = "center";
+    pen.fillText(wave === null ? "Getting the wave of the original…" : "No wave of the original", (x(0) + width) / 2, height / 2 + 4 * devicePixelRatio);
+  }
+  if (!wave) return;
+  const first = Math.max(0, Math.floor((line.start - PREROLL_MS) / STEP_MS));
+  const shown = wave.subarray(first, Math.ceil((line.start + takeLength(line)) / STEP_MS));
+  const loudest = Math.max(QUIET_LEVEL, ...shown);
+  const bar = Math.ceil(x(STEP_MS) - x(0));
+  pen.fillStyle = "#ff4d9a";
+  shown.forEach((level, i) => {
+    const elapsed = (first + i) * STEP_MS - line.start;
+    const size = (level / loudest) * height * 0.9;
+    pen.globalAlpha = elapsed >= 0 && elapsed < line.end - line.start ? 0.75 : 0.35;
+    pen.fillRect(x(elapsed), (height - size) / 2, bar, size);
+  });
+  pen.globalAlpha = 1;
+}
+
 function drawWave(canvas, line, peaks, position) {
   const width = (canvas.width = canvas.clientWidth * devicePixelRatio);
   const height = (canvas.height = canvas.clientHeight * devicePixelRatio);
   const pen = canvas.getContext("2d");
   const total = takeLength(line);
   const x = (elapsed) => ((elapsed + PREROLL_MS) / (PREROLL_MS + total)) * width;
+  drawOriginal(pen, line, x, peaks.length > 0 || position !== null);
   pen.fillStyle = "#35e0ff";
+  pen.globalAlpha = 0.75;
   for (const { at, peak } of peaks) {
     const size = Math.max(2, Math.min(1, peak * 1.6) * height * 0.9);
     pen.fillRect(x(at), (height - size) / 2, 2 * devicePixelRatio, size);
   }
+  pen.globalAlpha = 1;
   pen.fillStyle = "#ffffff";
   for (const mark of [0, line.end - line.start]) pen.fillRect(x(mark), 0, 2 * devicePixelRatio, height);
   if (position === null) return;
@@ -501,6 +533,7 @@ async function saveTake(line, samples, previous) {
     report(error);
   }
   mine.saving = null;
+  mine.phase = "idle";
   if (dub.takes !== takes) return;
   if (booth !== mine) {
     if (booth.phase === "idle") setPhase("idle");
@@ -577,6 +610,49 @@ async function openVideo(id, here) {
   if (!dubs.has(id)) dubs.set(id, { takes: new Set(), buffers: new Map() });
   ({ takes, buffers } = dubs.get(id));
   video.takes.forEach((number) => takes.add(number));
+  loadWave(loaded);
+}
+
+async function loadWave({ id, duration, wave: saved }) {
+  waveJob?.abort();
+  if (waves.get(id)) return;
+  const job = new AbortController();
+  waveJob = job;
+  waves.set(id, null);
+  try {
+    waves.set(id, saved ? await savedWave(id) : await makeWave(id, duration, job.signal));
+  } catch (error) {
+    if (job.signal.aborted) return;
+    waves.set(id, false);
+    console.warn(error);
+    notify("wave_failed");
+  }
+  if (video.id === id && booth?.phase === "idle") setPhase("idle");
+}
+
+async function savedWave(id) {
+  const response = await reach(`/api/videos/${id}/wave`);
+  if (!response.ok) throw new Error("wave_failed");
+  return new Uint8Array(await response.arrayBuffer());
+}
+
+async function makeWave(id, duration, signal) {
+  await quiet(signal);
+  const response = await reach(`/api/videos/${id}/audio`, { method: "POST", headers: { "Content-Type": "application/json" }, body: "{}", signal });
+  if (response.status === 409) return savedWave(id);
+  if (!response.ok) throw new Error((await response.json()).error);
+  const audio = await response.arrayBuffer();
+  const wave = await waveOf(audio, duration, () => quiet(signal)).catch(async (error) => {
+    if (!signal.aborted) await reach(`/api/videos/${id}/audio`, { method: "DELETE" });
+    throw error;
+  });
+  await api(`/api/videos/${id}/wave`, { method: "PUT", body: wave });
+  return wave;
+}
+
+async function quiet(signal) {
+  while (activity || (booth && booth.phase !== "idle")) await new Promise((resolve) => setTimeout(resolve, 200));
+  signal.throwIfAborted();
 }
 
 async function route() {
