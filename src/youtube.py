@@ -13,7 +13,7 @@ LINK = re.compile(
     r"([A-Za-z0-9_-]{11})(?![A-Za-z0-9_-])"
 )
 HOST = re.compile(r"(?:https?://)?(?:[A-Za-z0-9-]+\.)*(?:youtu\.be|youtube(?:-nocookie)?\.com)(?:[/?#:]|$)", re.IGNORECASE)
-NO_CONNECTION = re.compile(r"^ERROR: (?:.*caused by (?:TransportError|ProxyError|SSLError|CertificateVerifyError)\(|\s*\[download\] Got error:)", re.MULTILINE)
+NO_CONNECTION = re.compile(r"^ERROR: (?:.*caused by (?:(?:TransportError|ProxyError|SSLError|CertificateVerifyError)\(|<IncompleteRead)|\s*\[download\] Got error:)", re.MULTILINE)
 FETCH_TIMEOUT_S = 120
 AUDIO_TIMEOUT_S = 600
 AUDIO_LIMIT = "300M"

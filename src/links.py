@@ -38,6 +38,10 @@ def address_of(link):
 
 def require_public(host):
     try:
+        host = host.encode("idna").decode()
+    except UnicodeError:
+        raise ImportRefused("bad_link")
+    try:
         address = ipaddress.ip_address(host)
     except ValueError:
         try:
