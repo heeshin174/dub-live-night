@@ -1,0 +1,103 @@
+const PLAYER_ERRORS = { 2: "bad_link", 5: "player_failed", 100: "video_unavailable", 101: "embed_blocked", 150: "embed_blocked", 153: "embed_blocked" };
+
+const SEEK_REACH_MS = 1500;
+const STARTED_STATES = [1, 2, 3];
+
+let player = null;
+let loading = null;
+let cued = null;
+let anchor = { reported: 0, wall: 0 };
+let seek = null;
+let silent = null;
+let listener = { error() {} };
+
+export function listen(next) {
+  listener = next;
+}
+
+function loadApi() {
+  return new Promise((resolve, reject) => {
+    window.onYouTubeIframeAPIReady = resolve;
+    const script = document.createElement("script");
+    script.src = "https://www.youtube.com/iframe_api";
+    script.onerror = () => reject(new Error("youtube_unreachable"));
+    document.head.append(script);
+  });
+}
+
+function hideCaptions() {
+  player.unloadModule("captions");
+}
+
+function createPlayer(videoId) {
+  return new Promise((resolve) => {
+    player = new YT.Player("player", {
+      videoId,
+      width: "100%",
+      height: "100%",
+      playerVars: { controls: 0, disablekb: 1, playsinline: 1, rel: 0, iv_load_policy: 3, fs: 0 },
+      events: {
+        onReady: resolve,
+        onApiChange: hideCaptions,
+        onStateChange: hideCaptions,
+        onError: ({ data }) => listener.error(PLAYER_ERRORS[data] ?? "player_failed"),
+      },
+    });
+  });
+}
+
+export async function show(videoId) {
+  if (!loading) {
+    cued = videoId;
+    loading = loadApi().then(() => createPlayer(videoId));
+    loading.catch(() => { loading = null; });
+  }
+  await loading;
+  if (cued !== videoId) {
+    cued = videoId;
+    player.cueVideoById(videoId);
+  }
+}
+
+export function playFrom(milliseconds) {
+  silent = null;
+  silence(false);
+  seek = { target: milliseconds, before: player.getCurrentTime() * 1000 };
+  if (STARTED_STATES.includes(player.getPlayerState())) {
+    player.seekTo(milliseconds / 1000, true);
+    player.playVideo();
+  } else {
+    player.loadVideoById({ videoId: cued, startSeconds: milliseconds / 1000 });
+  }
+}
+
+export function pause() {
+  player?.pauseVideo?.();
+}
+
+export function isPlaying() {
+  return player?.getPlayerState?.() === 1;
+}
+
+export function silence(muted) {
+  if (silent === muted) return;
+  silent = muted;
+  if (muted) player.mute();
+  else player.unMute();
+}
+
+export function hasEnded() {
+  return !seek && player.getPlayerState() === 0;
+}
+
+export function position() {
+  const reported = player.getCurrentTime() * 1000;
+  if (seek) {
+    const arrived = isPlaying() && reported !== seek.before && Math.abs(reported - seek.target) < SEEK_REACH_MS;
+    if (!arrived) return seek.target;
+    seek = null;
+  }
+  const now = performance.now();
+  if (reported !== anchor.reported) anchor = { reported, wall: now };
+  return isPlaying() ? anchor.reported + now - anchor.wall : anchor.reported;
+}
