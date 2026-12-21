@@ -5,6 +5,7 @@ import json
 import re
 import socket
 import tempfile
+import unicodedata
 from pathlib import Path
 from urllib.parse import urlsplit
 
@@ -16,21 +17,26 @@ PLAYABLE = f"b[ext=mp4][vcodec^=?avc1]{WHOLE_FILE}/b[ext=webm]{WHOLE_FILE}"
 PAGE_EXTRACTORS = {"Generic", "HTML5MediaEmbed", "QuotedHTML"}
 X_HOST = re.compile(r"(?:www\.|m\.|mobile\.)?(?:x|twitter)\.com")
 X_MEDIA = re.compile(r"(/(?:[^/]+/)?status(?:es)?/\d+)/(?:video|photo)/\d+/?$")
-LOCAL_NAME = re.compile(r"(?:.*\.)?(?:localhost|local|internal|lan|home\.arpa)\.?", re.IGNORECASE)
+LOCAL_NAME = re.compile(r"(?:.*\.)?(?:localhost|localdomain|local|internal|lan|home\.arpa)\.?", re.IGNORECASE)
+SCHEME = re.compile(r"[a-z][a-z0-9+.-]*://", re.IGNORECASE)
+DIRECTION_MARKS = re.compile("[\u200e\u200f\u202a-\u202e\u2066-\u2069]")
 REFUSALS = {"youtube_unreachable": "site_unreachable", "video_unavailable": "link_unavailable"}
 
 
 def address_of(link):
-    link = link.strip()
-    address = link if "://" in link else f"https://{link}"
+    link = DIRECTION_MARKS.sub("", link).strip()
+    address = link if SCHEME.match(link) else f"https://{link}"
     try:
         parts = urlsplit(address)
         host = parts.hostname or ""
     except ValueError:
         raise ImportRefused("bad_link")
-    if parts.scheme not in ("http", "https") or "." not in host or any(c.isspace() or not c.isprintable() for c in link):
+    if parts.scheme not in ("http", "https") or any(c.isspace() or unicodedata.category(c) == "Cc" for c in link):
         raise ImportRefused("bad_link")
-    require_public(host)
+    if host:
+        require_public(host)
+    if "." not in host:
+        raise ImportRefused("bad_link")
     if X_HOST.fullmatch(host):
         return parts._replace(path=X_MEDIA.sub(r"\1", parts.path)).geturl()
     return address
@@ -84,7 +90,7 @@ def download(info, path, limit):
     require_public(urlsplit(info["url"]).hostname or "")
     with tempfile.TemporaryDirectory() as folder:
         saved = Path(folder) / "info.json"
-        saved.write_text(json.dumps(info))
+        saved.write_text(json.dumps({key: value for key, value in info.items() if key != "webpage_url"}))
         ask(
             info["webpage_url"], DOWNLOAD_TIMEOUT_S, "--load-info-json", str(saved), "-f", PLAYABLE, "--playlist-items", "1",
             "--no-progress", "--no-part", "--force-overwrites", "--max-filesize", str(limit), "-o", path,
