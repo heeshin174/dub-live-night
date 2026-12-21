@@ -207,21 +207,30 @@ async function playDub({ from, to, cast, solo }, onFrame, onEnd) {
   }, solo);
 }
 
-function header(step) {
-  const tab = (name, label, href) => h("a", { class: name === step ? "step on" : "step", href }, label);
+function header(step, scene) {
   $("top").replaceChildren(
     h("a", { class: "logo", href: "#/" }, "DUB NIGHT ", h("b", null, "SOLO")),
-    ...(step ? [
-      h("span", { class: "title" }, video.title),
-      h("nav", null,
-        tab("scenes", "1 Scenes", `#/${video.id}`),
-        tab("record", "2 Record", `#/${video.id}/record/${nextLine().number}`),
-        tab("watch", "3 Watch", `#/${video.id}/watch`)),
-    ] : []));
+    ...(step ? tabs(step, scene ?? recordingLine().scene) : []));
+}
+
+function tabs(step, scene) {
+  const tab = (name, label, href, onclick = null) => h("a", { class: name === step ? "step on" : "step", href, onclick }, label);
+  const watch = `#/${video.id}/watch/${scene}`;
+  return [
+    h("span", { class: "title" }, video.title),
+    h("nav", null,
+      tab("scenes", "1 Scenes", `#/${video.id}`),
+      tab("record", "2 Record", `#/${video.id}/record/${recordingLine().number}`),
+      tab("watch", "3 Watch", watch, () => { if (location.hash === watch) route(); })),
+  ];
 }
 
 function nextLine() {
   return lines.find((line) => !dubbed(line)) ?? lines[0];
+}
+
+function recordingLine() {
+  return lines[dubs.get(video.id).line] ?? nextLine();
 }
 
 function progress(done, total) {
@@ -487,6 +496,7 @@ function correctLine(line) {
 }
 
 async function recordScreen(line) {
+  dubs.get(video.id).line = line.number;
   header("record");
   const scene = video.scenes[line.scene];
   booth = { line, scene, phase: "idle", peaks: [] };
@@ -671,7 +681,7 @@ async function saveTake(line, samples, previous) {
 }
 
 function watchScreen(index) {
-  header("watch");
+  header("watch", index);
   const scene = video.scenes[index];
   const from = scene ? Math.max(0, scene.lines[0].start - LEAD_MS) : 0;
   const to = scene ? Math.min(video.duration, scene.lines.at(-1).end + LEAD_MS) : video.duration;
@@ -724,7 +734,8 @@ function watchScreen(index) {
       scene && !next ? h("a", { class: "button gold", href: `#/${video.id}/watch` }, "▶ Watch whole video") : null));
   keys = { " ": () => toggle.click() };
   draw(from);
-  label();
+  if (navigator.userActivation.hasBeenActive) play(from);
+  else label();
 }
 
 async function openVideo(id, here) {
