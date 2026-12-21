@@ -72,6 +72,7 @@ const waves = new Map();
 let waveJob = null;
 let keys = {};
 let noticeTimer = 0;
+let placeSaved = Promise.resolve();
 let visit = 0;
 
 function h(tag, props, ...children) {
@@ -505,7 +506,8 @@ function correctLine(line) {
 
 async function recordScreen(line) {
   video.place = line.number;
-  api(`/api/videos/${video.id}/place/${line.number}`, { method: "PUT" }).catch(report);
+  const place = `/api/videos/${video.id}/place/${line.number}`;
+  placeSaved = placeSaved.then(() => api(place, { method: "PUT" })).catch(report);
   header("record");
   const scene = video.scenes[line.scene];
   booth = { line, scene, phase: "idle", peaks: [] };
@@ -690,8 +692,8 @@ async function saveTake(line, samples, previous) {
 }
 
 function watchScreen(index) {
-  header("watch", index);
   const scene = video.scenes[index];
+  header("watch", scene ? index : undefined);
   const from = scene ? Math.max(0, scene.lines[0].start - LEAD_MS) : 0;
   const to = scene ? Math.min(video.duration, scene.lines.at(-1).end + LEAD_MS) : video.duration;
   const range = scene ? scene.lines : lines;
