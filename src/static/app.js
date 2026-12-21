@@ -19,7 +19,7 @@ const STALL_MS = 250;
 const QUIET_LEVEL = 25;
 const LISTEN_CHECK_MS = 2000;
 const MESSAGES = {
-  bad_link: "That is not a YouTube video link.",
+  bad_link: "That is not a video link.",
   video_unavailable: "YouTube does not offer this video. It may be private, removed or age-restricted.",
   embed_blocked: "The owner does not allow this video to play outside YouTube. Try another one.",
   live_video: "Live videos have no finished captions. Try again after the stream is processed.",
@@ -27,14 +27,17 @@ const MESSAGES = {
   choose_language: "Choose the language spoken in the video.",
   youtube_unreachable: "Could not reach YouTube. Check the connection and try again.",
   yt_dlp_missing: "yt-dlp is not installed on the server.",
+  link_unavailable: "No video could be read from this link. The post may have no video, be private or need a login, or the site may not be supported.",
+  site_unreachable: "Could not reach the site of this link. Check the connection and try again.",
+  private_link: "Links to this computer or the local network are not read, only sites on the internet.",
   player_failed: "YouTube stopped the player. Opening youtube.com once in this browser and reloading may help.",
   file_unplayable: "This browser cannot play that file. Use an MP4 (H.264) or WebM video.",
   file_failed: "The video file could not be played.",
   sound_unplayable: "Browsers cannot play the sound format of this file, such as AC3 or DTS. Convert its sound to AAC first.",
   too_large: "That file is too large.",
   disk_full: "There is not enough free disk space for that file.",
-  listen_missing: "Whisper is not installed yet, so the app cannot write the lines. The README says how to add it.",
-  listen_failed: "The lines could not be written. Add the file again to retry; the server log has the reason.",
+  listen_missing: "Whisper is not installed yet, so the app cannot write the lines of files and links outside YouTube. The README says how to add it.",
+  listen_failed: "The lines could not be written. Add the file or link again to retry; the server log has the reason.",
   no_speech: "No speech was found in this video.",
   data_corrupt: "The saved file of this video is damaged.",
   insecure_page: "The browser only allows the microphone on localhost or HTTPS.",
@@ -267,7 +270,7 @@ async function homeScreen(here) {
   const videos = await api("/api/videos");
   if (here !== visit) return;
   header(null);
-  const link = h("input", { type: "text", name: "link", placeholder: "Paste a YouTube link", "aria-label": "YouTube link", autocomplete: "off", required: true });
+  const link = h("input", { type: "text", name: "link", placeholder: "Paste a YouTube or X link", "aria-label": "Video link", autocomplete: "off", required: true });
   const language = h("select", { name: "language", "aria-label": "Language spoken in the video", hidden: true });
   const submit = h("button", { class: "gold", type: "submit" }, "Make scenes");
   const form = h("form", { class: "import" }, link, language, submit);
@@ -276,11 +279,16 @@ async function homeScreen(here) {
     event.preventDefault();
     if (submit.disabled) return;
     submit.disabled = true;
-    submit.textContent = "Reading captions…";
+    submit.textContent = "Reading the link…";
     try {
       const body = JSON.stringify({ link: link.value, language: language.hidden ? null : language.value });
-      const { id } = await api("/api/videos", { method: "POST", headers: { "Content-Type": "application/json" }, body });
-      if (here === visit) location.hash = `#/${id}`;
+      const { id, ready } = await api("/api/videos", { method: "POST", headers: { "Content-Type": "application/json" }, body });
+      if (here !== visit) return;
+      if (ready) location.hash = `#/${id}`;
+      else {
+        link.value = "";
+        await refresh();
+      }
     } catch (error) {
       if (error.message === "choose_language") {
         language.replaceChildren(...error.body.languages.map((code) => h("option", { value: code }, languageName(code))));

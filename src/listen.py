@@ -18,6 +18,7 @@ DRIFT = RATE // 20
 PIECE_S = 300
 CUT_REACH_S = 60
 PAUSE_SLOTS = 25
+BROWSER_VIDEO = {"h264", "vp8", "vp9", "av1", "libdav1d", "libvpx", "libvpx-vp9"}
 BROWSER_SOUND = {"aac", "mp3", "mp3float", "opus", "libopus", "vorbis", "libvorbis", "flac"}
 
 
@@ -25,12 +26,19 @@ class UnplayableSound(Exception):
     pass
 
 
+class UnplayableVideo(Exception):
+    pass
+
+
 def tell(**message):
     print(json.dumps(message), flush=True)
 
 
-def read_sound(path):
+def read_sound(path, check_video):
     with av.open(str(path)) as container:
+        video = container.streams.video
+        if check_video and video and video[0].codec_context.name not in BROWSER_VIDEO:
+            raise UnplayableVideo(video[0].codec_context.name)
         if not container.streams.audio:
             return None, 0
         stream = container.streams.audio[0]
@@ -103,10 +111,13 @@ def main():
     threading.Thread(target=leave_with_server, daemon=True).start()
     store, video_id = Store(Path(sys.argv[1])), sys.argv[2]
     path = store.media_path(video_id)
+    pending = store.load_pending(video_id)
     try:
-        sound, duration = read_sound(path)
+        sound, duration = read_sound(path, "link" in pending)
     except UnplayableSound:
         return tell(error="sound_unplayable")
+    except UnplayableVideo:
+        return tell(error="file_unplayable")
     if not duration:
         return tell(error="no_speech")
     wave = wave_of(sound)
@@ -125,9 +136,8 @@ def main():
     if not words:
         return tell(error="no_speech")
     store.save_wave(video_id, wave)
-    title = store.load_pending(video_id)["title"]
     store.save_video({
-        "id": video_id, "source": "file", "title": title, "duration": duration,
+        "id": video_id, "source": "file", "title": pending["title"], "duration": duration,
         "scenes": build_scenes(build_lines(words), []),
     })
     store.drop_pending(video_id)
