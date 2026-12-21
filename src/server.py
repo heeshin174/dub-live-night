@@ -12,6 +12,7 @@ from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 from urllib.parse import parse_qs, urlsplit
 
+from links import download, fetch_link_info, link_id
 from listener import Listener, installed
 from scenes import build_lines, build_scenes, parse_words, spread
 from store import WAVE_STEP_MS, CorruptVideo, Store
@@ -43,6 +44,9 @@ LINK_LIMIT = 4_000
 TAKE_LIMIT = 5_000_000
 WAVE_LIMIT = 5_000_000
 IMPORT_LOCK = threading.Lock()
+DOWNLOAD_LOCKS = {}
+DOWNLOAD_LOCK = threading.Lock()
+DOWNLOADING = {}
 AUDIO_LOCKS = {}
 EDIT_LOCK = threading.Lock()
 FILE_LOCK = threading.Lock()
@@ -59,8 +63,13 @@ class Refused(Exception):
         self.body = {"error": code, **details}
 
 
-def import_video(store, link, language):
+def import_video(store, listener, link, language):
     video_id = video_id_from(link)
+    if video_id is None:
+        info = fetch_link_info(link)
+        if info["extractor_key"] != "Youtube":
+            return import_link(store, listener, info)
+        video_id = info["id"]
     with IMPORT_LOCK:
         if store.load_video(video_id) is None:
             info = fetch_info(video_id)
@@ -74,6 +83,41 @@ def import_video(store, link, language):
                 "scenes": build_scenes(lines, info.get("chapters") or []),
             })
     return video_id
+
+
+def import_link(store, listener, info):
+    if not installed():
+        raise ImportRefused("listen_missing")
+    video_id = link_id(info)
+    with DOWNLOAD_LOCKS.setdefault(video_id, threading.Lock()):
+        if store.load_video(video_id) is None and video_id not in listener.progress:
+            file, path = store.unfinished_file()
+            file.close()
+            try:
+                with DOWNLOAD_LOCK:
+                    room = min(FILE_LIMIT, shutil.disk_usage(store.root).free - SPARE_DISK - still_coming())
+                    if room <= 0:
+                        raise ImportRefused("disk_full")
+                    DOWNLOADING[video_id] = (min(room, info.get("filesize") or info.get("filesize_approx") or 0), path)
+                kind = download(info, path, room)
+                with FILE_LOCK:
+                    store.add_file(path, kind, {"id": video_id, "title": info["title"][:200], "link": info["webpage_url"]})
+                    listener.add(video_id)
+            finally:
+                Path(path).unlink(missing_ok=True)
+                with DOWNLOAD_LOCK:
+                    DOWNLOADING.pop(video_id, None)
+    return video_id
+
+
+def still_coming():
+    total = 0
+    for size, path in DOWNLOADING.values():
+        try:
+            total += max(0, size - Path(path).stat().st_size)
+        except FileNotFoundError:
+            pass
+    return total
 
 
 def audio_lock(video_id):
@@ -213,7 +257,8 @@ class Handler(BaseHTTPRequestHandler):
             raise Refused(400, "bad_request")
         if not isinstance(link, str) or not isinstance(language, (str, type(None))):
             raise Refused(400, "bad_request")
-        self.send_json(200, {"id": import_video(self.store, link, language)})
+        video_id = import_video(self.store, self.listener, link, language)
+        self.send_json(200, {"id": video_id, "ready": self.store.load_video(video_id) is not None})
 
     def put(self):
         if match := WAVE_PATH.fullmatch(self.path):
@@ -259,7 +304,7 @@ class Handler(BaseHTTPRequestHandler):
         try:
             with FILE_LOCK:
                 if self.store.load_video(video_id) is None and video_id not in self.listener.progress:
-                    self.store.add_file(video_id, path, kind.lower(), title[:200])
+                    self.store.add_file(path, kind.lower(), {"id": video_id, "title": title[:200]})
                     self.listener.add(video_id)
         finally:
             Path(path).unlink(missing_ok=True)
@@ -384,7 +429,7 @@ class Handler(BaseHTTPRequestHandler):
 
 
 def main():
-    parser = argparse.ArgumentParser(description="Solo dubbing practice on YouTube videos.")
+    parser = argparse.ArgumentParser(description="Solo dubbing practice on videos from YouTube, X and other sites, or your own files.")
     parser.add_argument("--host", default="127.0.0.1", help="address to listen on (default: this computer only)")
     parser.add_argument("--port", type=int, default=8321)
     parser.add_argument("--data", type=Path, default=PROJECT / "data", help="folder for scenes and takes")

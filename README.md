@@ -1,6 +1,6 @@
 # dub-live-night
 
-Self-hosted, single-player dubbing practice for language learning. Paste a YouTube link or add a video file, dub it line by line in short scenes, then watch the whole video with your own voice. The look and the core loop follow the Steam game Dub Night Live.
+Self-hosted, single-player dubbing practice for language learning. Paste a link from YouTube, X or another video site, or add a video file, dub it line by line in short scenes, then watch the whole video with your own voice. The look and the core loop follow the Steam game Dub Night Live.
 
 ## Run
 
@@ -12,9 +12,9 @@ python3 src/server.py
 
 Open http://localhost:8321. `--port`, `--host` and `--data` change the defaults; scenes, waves, takes, the line you were last on and added video files are stored in `data/`.
 
-### Your own video files
+### Your own video files and other sites
 
-A file has no captions, so [Whisper](https://github.com/SYSTRAN/faster-whisper) writes the lines on this computer. Install it once, in the folder of the app (about 400 MB):
+A file, or a video from a site other than YouTube, has no captions, so [Whisper](https://github.com/SYSTRAN/faster-whisper) writes the lines on this computer. Install it once, in the folder of the app (about 400 MB):
 
 ```sh
 python3 -m venv .venv
@@ -25,7 +25,7 @@ The first video also downloads a speech model from Hugging Face (small 464 MB, b
 
 ## Flow
 
-1. Paste a link, or add a file and wait for Whisper. The words become lines of at most 8 seconds and scenes of at most 2 minutes, cut at chapters and pauses.
+1. Paste a link, or add a file and wait for Whisper (every link that is not YouTube is listened to like a file). The words become lines of at most 8 seconds and scenes of at most 2 minutes, cut at chapters and pauses.
 2. For each line: hear the original, record while the muted picture plays, listen back, retake. A wrong text can be corrected; the timing of the line stays.
 3. Watch the scene, then the whole video. Lines without a take keep the original voice. The Watch tab opens the scene of the line you were on, ready at its start; it plays when you press Play. A button beside Play switches between that scene and the whole video, which is also on the scene list. Record goes back to the line you were on.
 
@@ -36,6 +36,8 @@ The first video also downloads a speech model from Hugging Face (small 464 MB, b
 - **The white lines never move.** Every line starts at 20% of the waveform box and ends at 90%, whatever its length, and the 1.5 seconds before it always fill the same width. The red line therefore runs faster through short lines than through long ones.
 - **Whisper: accurate up to 10 minutes, fast above.** Measured on an i3-5005U with 3 minutes of one clear speaker (2026-12-20): `small` took 1.5 times the length and got about 1 word in 100 wrong, `base` took 0.5 times and got about 3 in 100 wrong. Files are listened to one at a time, at low priority, in a process of their own that ends with the server; an interrupted file starts again with the next start. Whisper gets at most 5 minutes of sound at a time, cut at a pause, because its memory grows with the length of what it is given.
 - **The browser plays the file as it is.** Nothing is converted, so the app refuses a file this browser cannot play before uploading it. The sound format (AC3 and DTS do not play in Chrome) is checked just after the upload. The same file added twice is kept once.
+- **Other sites: the whole video is downloaded.** A link that is not YouTube goes to yt-dlp, which downloads one MP4 (H.264) or WebM file that is sent whole over HTTP(S), so nothing has to be joined and no ffmpeg is needed, into `data/` once. From there it is the same as an added file. A video is known by yt-dlp's site and video id, so the same post pasted again, with another address, opens the existing dub; on pages yt-dlp reads without a site extractor (a plain page or a video file), the address itself is the id. A post with several videos gives its first one; on X the `/video/<n>` or `/photo/<n>` at the end of an address is dropped, so `/video/2` also gives the first. A link that yt-dlp follows to a YouTube video takes the YouTube way. Links to posts that need a login fail, because the app has no account. Downloads of different videos run side by side and do not hold up YouTube links.
+- **Limits of downloads.** A downloaded video in a format other than H.264, VP8, VP9 or AV1 (HEVC, for example) is refused before Whisper starts, because Chrome may not play it; the X post tried on 2026-12-20 came as H.264. The size limit (free disk space less 1 GB, less what other downloads still announce) only works when the site says how large the file is. Links to this computer or the local network are refused when their host is written as such an address or as a local name (`localhost`, `.localdomain`, `.local`, `.lan`); names are not looked up, so the check works behind a proxy or VPN, but a public name that points to a local address, or a redirect or embedded page on the way, is not caught. A download that fails is not read again from the page, because yt-dlp would skip the check there. The whole download happens while the link is read, so for a long video the button stays on "Reading the link…" until the file is here.
 - **A video is split once.** Takes belong to line numbers, so pasting the same link again opens the existing dub.
 - **No login.** The server listens on this computer only. To use it from another device, put it behind HTTPS with access control and start it with `--allow-host <name>`: browsers allow the microphone only on localhost or HTTPS, and requests for unknown host names are refused.
 

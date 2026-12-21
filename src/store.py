@@ -27,10 +27,10 @@ class Store:
     def media_path(self, video_id):
         return next((self.root / video_id).glob("media.*"), None)
 
-    def add_file(self, video_id, name, kind, title):
-        folder = self.root / video_id
+    def add_file(self, name, kind, pending):
+        folder = self.root / pending["id"]
         folder.mkdir(exist_ok=True)
-        self.save_pending({"id": video_id, "title": title})
+        self.save_pending(pending)
         for earlier in folder.glob("media.*"):
             earlier.unlink()
         os.replace(name, folder / f"media.{kind}")
