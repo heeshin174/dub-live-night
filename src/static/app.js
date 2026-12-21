@@ -72,6 +72,7 @@ const waves = new Map();
 let waveJob = null;
 let keys = {};
 let noticeTimer = 0;
+let placeSaved = Promise.resolve();
 let visit = 0;
 
 function h(tag, props, ...children) {
@@ -210,21 +211,30 @@ async function playDub({ from, to, cast, solo }, onFrame, onEnd) {
   }, solo);
 }
 
-function header(step) {
-  const tab = (name, label, href) => h("a", { class: name === step ? "step on" : "step", href }, label);
+function header(step, scene) {
   $("top").replaceChildren(
     h("a", { class: "logo", href: "#/" }, "DUB NIGHT ", h("b", null, "SOLO")),
-    ...(step ? [
-      h("span", { class: "title" }, video.title),
-      h("nav", null,
-        tab("scenes", "1 Scenes", `#/${video.id}`),
-        tab("record", "2 Record", `#/${video.id}/record/${nextLine().number}`),
-        tab("watch", "3 Watch", `#/${video.id}/watch`)),
-    ] : []));
+    ...(step ? tabs(step, scene ?? recordingLine().scene) : []));
+}
+
+function tabs(step, scene) {
+  const tab = (name, label, href, onclick = null) => h("a", { class: name === step ? "step on" : "step", href, onclick }, label);
+  const watch = `#/${video.id}/watch/${scene}`;
+  return [
+    h("span", { class: "title" }, video.title),
+    h("nav", null,
+      tab("scenes", "1 Scenes", `#/${video.id}`),
+      tab("record", "2 Record", `#/${video.id}/record/${recordingLine().number}`),
+      tab("watch", "3 Watch", watch, () => { if (location.hash === watch) route(); })),
+  ];
 }
 
 function nextLine() {
   return lines.find((line) => !dubbed(line)) ?? lines[0];
+}
+
+function recordingLine() {
+  return lines[video.place] ?? nextLine();
 }
 
 function progress(done, total) {
@@ -495,6 +505,9 @@ function correctLine(line) {
 }
 
 async function recordScreen(line) {
+  video.place = line.number;
+  const place = `/api/videos/${video.id}/place/${line.number}`;
+  placeSaved = placeSaved.then(() => api(place, { method: "PUT" })).catch(report);
   header("record");
   const scene = video.scenes[line.scene];
   booth = { line, scene, phase: "idle", peaks: [] };
@@ -679,8 +692,8 @@ async function saveTake(line, samples, previous) {
 }
 
 function watchScreen(index) {
-  header("watch");
   const scene = video.scenes[index];
+  header("watch", scene ? index : undefined);
   const from = scene ? Math.max(0, scene.lines[0].start - LEAD_MS) : 0;
   const to = scene ? Math.min(video.duration, scene.lines.at(-1).end + LEAD_MS) : video.duration;
   const range = scene ? scene.lines : lines;
@@ -720,7 +733,6 @@ function watchScreen(index) {
   };
   seek.onchange = () => play(at);
   const done = range.filter(dubbed).length;
-  const next = scene ? video.scenes[index + 1] : null;
   controls.replaceChildren(
     h("p", { class: "where" }, scene ? `Scene ${index + 1} of ${video.scenes.length}` : "Whole video", h("b", null, `${done} / ${range.length} lines in your voice`)),
     h("div", { class: "nowplaying" }, speaker, caption),
@@ -728,8 +740,9 @@ function watchScreen(index) {
     h("div", { class: "row between" },
       toggle,
       time,
-      scene && next ? h("a", { class: "button gold", href: `#/${video.id}/record/${(next.lines.find((l) => !dubbed(l)) ?? next.lines[0]).number}` }, "Next scene →") : null,
-      scene && !next ? h("a", { class: "button gold", href: `#/${video.id}/watch` }, "▶ Watch whole video") : null));
+      scene
+        ? h("a", { class: "button gold", href: `#/${video.id}/watch` }, "Whole video")
+        : h("a", { class: "button gold", href: `#/${video.id}/watch/${recordingLine().scene}` }, `Scene ${recordingLine().scene + 1} only`)));
   keys = { " ": () => toggle.click() };
   draw(from);
   label();
