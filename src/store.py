@@ -87,6 +87,15 @@ class Store:
     def save_audio(self, video_id, audio):
         write_atomically(self.audio_path(video_id), audio)
 
+    def load_place(self, video_id):
+        try:
+            return int((self.root / video_id / "place.txt").read_text())
+        except (OSError, ValueError):
+            return None
+
+    def save_place(self, video_id, line):
+        write_atomically(self.root / video_id / "place.txt", str(line).encode())
+
     def take_numbers(self, video_id):
         return sorted(int(f.stem) for f in (self.root / video_id / "takes").glob("*.wav"))
 

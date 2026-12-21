@@ -230,7 +230,7 @@ function nextLine() {
 }
 
 function recordingLine() {
-  return lines[dubs.get(video.id).line] ?? nextLine();
+  return lines[video.place] ?? nextLine();
 }
 
 function progress(done, total) {
@@ -496,7 +496,10 @@ function correctLine(line) {
 }
 
 async function recordScreen(line) {
-  dubs.get(video.id).line = line.number;
+  if (video.place !== line.number) {
+    video.place = line.number;
+    api(`/api/videos/${video.id}/place/${line.number}`, { method: "PUT" }).catch(report);
+  }
   header("record");
   const scene = video.scenes[line.scene];
   booth = { line, scene, phase: "idle", peaks: [] };
@@ -734,7 +737,7 @@ function watchScreen(index) {
       scene && !next ? h("a", { class: "button gold", href: `#/${video.id}/watch` }, "▶ Watch whole video") : null));
   keys = { " ": () => toggle.click() };
   draw(from);
-  if (navigator.userActivation.hasBeenActive) play(from);
+  if (navigator.userActivation?.hasBeenActive) play(from);
   else label();
 }
 

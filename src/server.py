@@ -34,6 +34,7 @@ AUDIO_PATH = re.compile(rf"/api/videos/({VIDEO_ID.pattern})/audio")
 WAVE_PATH = re.compile(rf"/api/videos/({VIDEO_ID.pattern})/wave")
 VIDEO_PATH = re.compile(rf"/api/videos/({VIDEO_ID.pattern})")
 LINE_PATH = re.compile(rf"/api/videos/({VIDEO_ID.pattern})/lines/(\d{{1,5}})")
+PLACE_PATH = re.compile(rf"/api/videos/({VIDEO_ID.pattern})/place/(\d{{1,5}})")
 MEDIA_PATH = re.compile(rf"/media/({VIDEO_ID.pattern})")
 RANGE = re.compile(r"bytes=(\d*)-(\d*)")
 MEDIA_KINDS = {"mp4": "video/mp4", "m4v": "video/mp4", "mov": "video/mp4", "webm": "video/webm", "mkv": "video/webm"}
@@ -180,6 +181,7 @@ class Handler(BaseHTTPRequestHandler):
                 **video,
                 "takes": self.store.take_numbers(match[1]),
                 "wave": self.store.wave_path(match[1]).exists(),
+                "place": self.store.load_place(match[1]),
             })
         if match := TAKE_PATH.fullmatch(self.path):
             path = self.store.take_path(match[1], int(match[2]))
@@ -223,6 +225,12 @@ class Handler(BaseHTTPRequestHandler):
             return self.send_json(200, {"wave": True})
         if match := LINE_PATH.fullmatch(self.path):
             return self.correct_line(match[1], int(match[2]))
+        if match := PLACE_PATH.fullmatch(self.path):
+            line = int(match[2])
+            if line >= count_lines(self.require_video(match[1])):
+                raise Refused(404, "not_found")
+            self.store.save_place(match[1], line)
+            return self.send_json(200, {"place": line})
         match = TAKE_PATH.fullmatch(self.path)
         if not match:
             raise Refused(404, "not_found")

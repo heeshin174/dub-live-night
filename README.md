@@ -10,7 +10,7 @@ Needs Python 3.10+ and [yt-dlp](https://github.com/yt-dlp/yt-dlp) on the `PATH`.
 python3 src/server.py
 ```
 
-Open http://localhost:8321. `--port`, `--host` and `--data` change the defaults; scenes, waves, takes and added video files are stored in `data/`.
+Open http://localhost:8321. `--port`, `--host` and `--data` change the defaults; scenes, waves, takes, the line you were last on and added video files are stored in `data/`.
 
 ### Your own video files
 
