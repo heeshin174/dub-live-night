@@ -52,3 +52,38 @@ export async function waveOf(file, duration, turn) {
   }
   return wave;
 }
+
+const LOUD_SHARE = 0.2;
+const FADED_SHARE = 0.4;
+const REACH_FRAMES = 10;
+const AFTER_SOUND_MS = 40;
+const SHORTEST_WORD_MS = 100;
+
+export function fitWords(words, wave) {
+  if (!words.length) return words;
+  const frames = (word) => [Math.floor(word.start / STEP_MS), Math.ceil(word.end / STEP_MS)];
+  const first = frames(words[0])[0];
+  const last = frames(words.at(-1))[1];
+  const loud = LOUD_SHARE * Math.max(0, ...wave.subarray(first, last));
+  const heard = (frame) => (wave[frame] ?? 0) >= loud;
+  let previousEnd = 0;
+  return words.map((word) => {
+    let [a, b] = frames(word);
+    if (!loud) return word;
+    if (!heard(a)) {
+      const onset = [...Array(Math.min(REACH_FRAMES, b - a)).keys()].map((k) => a + k).find(heard);
+      if (onset !== undefined) a = onset;
+    } else {
+      let k = a;
+      while (k > a - REACH_FRAMES && heard(k - 1)) k -= 1;
+      if (k > a - REACH_FRAMES && k * STEP_MS >= previousEnd) a = k;
+    }
+    const faded = Math.max(loud, FADED_SHARE * Math.max(0, ...wave.subarray(a, b)));
+    let end = b;
+    while (end > a + 1 && (wave[end - 1] ?? 0) < faded) end -= 1;
+    const start = Math.min(a * STEP_MS, word.end - SHORTEST_WORD_MS);
+    const fitted = { ...word, start, end: Math.max(start + SHORTEST_WORD_MS, Math.min(word.end, end * STEP_MS + AFTER_SOUND_MS)) };
+    previousEnd = fitted.end;
+    return fitted;
+  });
+}

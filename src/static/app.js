@@ -1,7 +1,7 @@
 import * as player from "./player.js";
 import { checkPlayable } from "./ownplayer.js";
 import * as voice from "./voice.js";
-import { STEP_MS, waveOf } from "./wave.js";
+import { STEP_MS, fitWords, waveOf } from "./wave.js";
 
 const PREROLL_MS = 1500;
 const SETTLE_MS = 500;
@@ -400,8 +400,11 @@ function sceneCard(scene, index) {
 function lyric(line) {
   const words = line.words.map((word) => h("span", { class: "word" }, word.text));
   const fill = h("i");
+  let timed = line.words;
   const draw = (position) => {
-    line.words.forEach((word, i) => {
+    const wave = waves.get(video.id);
+    if (timed === line.words && wave) timed = fitWords(line.words, wave);
+    timed.forEach((word, i) => {
       const part = (position - word.start) / Math.max(1, word.end - word.start);
       words[i].style.setProperty("--fill", `${100 * Math.min(1, Math.max(0, part))}%`);
     });
