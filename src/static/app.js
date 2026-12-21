@@ -496,10 +496,8 @@ function correctLine(line) {
 }
 
 async function recordScreen(line) {
-  if (video.place !== line.number) {
-    video.place = line.number;
-    api(`/api/videos/${video.id}/place/${line.number}`, { method: "PUT" }).catch(report);
-  }
+  video.place = line.number;
+  api(`/api/videos/${video.id}/place/${line.number}`, { method: "PUT" }).catch(report);
   header("record");
   const scene = video.scenes[line.scene];
   booth = { line, scene, phase: "idle", peaks: [] };
