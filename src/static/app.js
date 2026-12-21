@@ -723,7 +723,6 @@ function watchScreen(index) {
   };
   seek.onchange = () => play(at);
   const done = range.filter(dubbed).length;
-  const next = scene ? video.scenes[index + 1] : null;
   controls.replaceChildren(
     h("p", { class: "where" }, scene ? `Scene ${index + 1} of ${video.scenes.length}` : "Whole video", h("b", null, `${done} / ${range.length} lines in your voice`)),
     h("div", { class: "nowplaying" }, speaker, caption),
@@ -731,12 +730,12 @@ function watchScreen(index) {
     h("div", { class: "row between" },
       toggle,
       time,
-      scene && next ? h("a", { class: "button gold", href: `#/${video.id}/record/${(next.lines.find((l) => !dubbed(l)) ?? next.lines[0]).number}` }, "Next scene →") : null,
-      scene && !next ? h("a", { class: "button gold", href: `#/${video.id}/watch` }, "▶ Watch whole video") : null));
+      scene
+        ? h("a", { class: "button gold", href: `#/${video.id}/watch` }, "Whole video")
+        : h("a", { class: "button gold", href: `#/${video.id}/watch/${recordingLine().scene}` }, `Scene ${recordingLine().scene + 1} only`)));
   keys = { " ": () => toggle.click() };
   draw(from);
-  if (navigator.userActivation?.hasBeenActive) play(from);
-  else label();
+  label();
 }
 
 async function openVideo(id, here) {

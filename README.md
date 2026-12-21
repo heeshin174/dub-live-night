@@ -27,7 +27,7 @@ The first video also downloads a speech model from Hugging Face (small 464 MB, b
 
 1. Paste a link, or add a file and wait for Whisper. The words become lines of at most 8 seconds and scenes of at most 2 minutes, cut at chapters and pauses.
 2. For each line: hear the original, record while the muted picture plays, listen back, retake. A wrong text can be corrected; the timing of the line stays.
-3. Watch the scene, go on to the next one, and finally replay the whole video. Lines without a take keep the original voice. The Watch tab plays the scene of the line you were on from its start, Record goes back to that line, and the whole video is on the scene list.
+3. Watch the scene, then the whole video. Lines without a take keep the original voice. The Watch tab opens the scene of the line you were on, ready at its start; it plays when you press Play. A button beside Play switches between that scene and the whole video, which is also on the scene list. Record goes back to the line you were on.
 
 ## Decisions
 
