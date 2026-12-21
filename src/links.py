@@ -19,13 +19,13 @@ X_HOST = re.compile(r"(?:www\.|m\.|mobile\.)?(?:x|twitter)\.com")
 X_MEDIA = re.compile(r"(/(?:[^/]+/)?status(?:es)?/\d+)/(?:video|photo)/\d+/?$")
 LOCAL_NAME = re.compile(r"(?:.*\.)?(?:localhost|localdomain|local|internal|lan|home\.arpa)\.?", re.IGNORECASE)
 SCHEME = re.compile(r"[a-z][a-z0-9+.-]*://", re.IGNORECASE)
-DIRECTION_MARKS = "\u200e\u200f\u202a\u202b\u202c\u202d\u202e\u2066\u2067\u2068\u2069"
+EDGES = re.compile("^[\\s\u200e\u200f\u202a-\u202e\u2066-\u2069]+|[\\s\u200e\u200f\u202a-\u202e\u2066-\u2069]+$")
 REFUSED_KINDS = {"Cc", "Cs"}
 REFUSALS = {"youtube_unreachable": "site_unreachable", "video_unavailable": "link_unavailable"}
 
 
 def address_of(link):
-    link = link.strip().strip(DIRECTION_MARKS).strip()
+    link = EDGES.sub("", link)
     address = link if SCHEME.match(link) else f"https://{link}"
     try:
         parts = urlsplit(address)

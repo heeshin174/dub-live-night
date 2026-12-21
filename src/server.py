@@ -115,7 +115,7 @@ def still_coming():
         try:
             total += max(0, size - Path(path).stat().st_size)
         except FileNotFoundError:
-            total += size
+            pass
     return total
 
 

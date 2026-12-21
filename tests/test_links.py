@@ -31,7 +31,7 @@ class LinkTest(unittest.TestCase):
             self.assertEqual(refusal(link), "private_link", link)
 
     def test_direction_marks_around_a_link_are_dropped_but_not_inside_its_host(self):
-        self.assertEqual(address_of("\u200ehttps://x.com/a/status/1\u200f"), "https://x.com/a/status/1")
+        self.assertEqual(address_of("\u200e \u200fhttps://x.com/a/status/1\u200f"), "https://x.com/a/status/1")
         self.assertIsNotNone(refusal("https://ex\u202e.com/v"))
 
     def test_lone_surrogate_is_refused(self):
@@ -47,6 +47,23 @@ class LinkTest(unittest.TestCase):
         info = {"format_id": "1", "url": "https://video.example.com/v.mp4", "ext": "mp4", "webpage_url": "https://example.com/post"}
         download(info, str(tools / "out.mp4"), 1000)
         self.assertNotIn("webpage_url", json.loads(seen.read_text()))
+
+    def test_failed_start_of_a_download_reserves_nothing(self):
+        class Full:
+            root = Path(tempfile.gettempdir())
+
+            def load_video(self, video_id):
+                return None
+
+            def unfinished_file(self):
+                raise OSError("no space")
+
+        listener = type("Listener", (), {"progress": {}})()
+        self.enterContext(patch.object(server, "installed", lambda: True))
+        info = {"id": "v", "title": "t", "webpage_url": "https://example.com/post", "extractor_key": "Example", "filesize": 500}
+        with self.assertRaises(OSError):
+            server.import_link(Full(), listener, info)
+        self.assertEqual(server.DOWNLOADING, {})
 
     def test_running_download_leaves_less_room_for_the_next(self):
         root = Path(self.enterContext(tempfile.TemporaryDirectory()))
@@ -70,18 +87,21 @@ class LinkTest(unittest.TestCase):
                 handle, name = tempfile.mkstemp(dir=root, suffix=".upload")
                 return os.fdopen(handle, "wb"), name
 
-            def add_file(self, *args):
-                pass
+            def add_file(self, path, *args):
+                os.replace(path, root / "media.mp4")
+                moved.append(server.still_coming())
 
+        moved = []
         listener = type("Listener", (), {"progress": {}, "add": lambda self, video_id: None})()
         free = shutil.disk_usage(root)._replace(free=server.SPARE_DISK + 1000)
         self.enterContext(patch.dict(server.DOWNLOADING, {"other": (600, str(running))}))
         self.enterContext(patch.object(server, "download", record))
         self.enterContext(patch.object(server, "installed", lambda: True))
         self.enterContext(patch.object(server.shutil, "disk_usage", lambda path: free))
-        info = {"id": "v", "title": "t", "webpage_url": "https://example.com/post", "extractor_key": "Example"}
+        info = {"id": "v", "title": "t", "webpage_url": "https://example.com/post", "extractor_key": "Example", "filesize": 300}
         server.import_link(Store(), listener, info)
         self.assertEqual(limits, [500])
+        self.assertEqual(moved, [500])
         self.assertEqual(list(server.DOWNLOADING), ["other"])
 
 
