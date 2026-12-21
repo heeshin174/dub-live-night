@@ -19,19 +19,20 @@ X_HOST = re.compile(r"(?:www\.|m\.|mobile\.)?(?:x|twitter)\.com")
 X_MEDIA = re.compile(r"(/(?:[^/]+/)?status(?:es)?/\d+)/(?:video|photo)/\d+/?$")
 LOCAL_NAME = re.compile(r"(?:.*\.)?(?:localhost|localdomain|local|internal|lan|home\.arpa)\.?", re.IGNORECASE)
 SCHEME = re.compile(r"[a-z][a-z0-9+.-]*://", re.IGNORECASE)
-DIRECTION_MARKS = re.compile("[\u200e\u200f\u202a-\u202e\u2066-\u2069]")
+DIRECTION_MARKS = "\u200e\u200f\u202a\u202b\u202c\u202d\u202e\u2066\u2067\u2068\u2069"
+REFUSED_KINDS = {"Cc", "Cs"}
 REFUSALS = {"youtube_unreachable": "site_unreachable", "video_unavailable": "link_unavailable"}
 
 
 def address_of(link):
-    link = DIRECTION_MARKS.sub("", link).strip()
+    link = link.strip().strip(DIRECTION_MARKS).strip()
     address = link if SCHEME.match(link) else f"https://{link}"
     try:
         parts = urlsplit(address)
         host = parts.hostname or ""
     except ValueError:
         raise ImportRefused("bad_link")
-    if parts.scheme not in ("http", "https") or any(c.isspace() or unicodedata.category(c) == "Cc" for c in link):
+    if parts.scheme not in ("http", "https") or any(c.isspace() or unicodedata.category(c) in REFUSED_KINDS for c in link):
         raise ImportRefused("bad_link")
     if host:
         require_public(host)
