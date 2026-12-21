@@ -44,6 +44,8 @@ TAKE_LIMIT = 5_000_000
 WAVE_LIMIT = 5_000_000
 IMPORT_LOCK = threading.Lock()
 DOWNLOAD_LOCKS = {}
+DOWNLOAD_LOCK = threading.Lock()
+DOWNLOADING = {}
 AUDIO_LOCKS = {}
 EDIT_LOCK = threading.Lock()
 FILE_LOCK = threading.Lock()
@@ -88,19 +90,33 @@ def import_link(store, listener, info):
     video_id = link_id(info)
     with DOWNLOAD_LOCKS.setdefault(video_id, threading.Lock()):
         if store.load_video(video_id) is None and video_id not in listener.progress:
-            room = min(FILE_LIMIT, shutil.disk_usage(store.root).free - SPARE_DISK)
-            if room <= 0:
-                raise ImportRefused("disk_full")
             file, path = store.unfinished_file()
             file.close()
             try:
+                with DOWNLOAD_LOCK:
+                    room = min(FILE_LIMIT, shutil.disk_usage(store.root).free - SPARE_DISK - still_coming())
+                    if room <= 0:
+                        raise ImportRefused("disk_full")
+                    DOWNLOADING[video_id] = (min(room, info.get("filesize") or info.get("filesize_approx") or 0), path)
                 kind = download(info, path, room)
                 with FILE_LOCK:
                     store.add_file(path, kind, {"id": video_id, "title": info["title"][:200], "link": info["webpage_url"]})
                     listener.add(video_id)
             finally:
                 Path(path).unlink(missing_ok=True)
+                with DOWNLOAD_LOCK:
+                    DOWNLOADING.pop(video_id, None)
     return video_id
+
+
+def still_coming():
+    total = 0
+    for size, path in DOWNLOADING.values():
+        try:
+            total += max(0, size - Path(path).stat().st_size)
+        except FileNotFoundError:
+            pass
+    return total
 
 
 def audio_lock(video_id):
