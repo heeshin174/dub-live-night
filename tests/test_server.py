@@ -25,7 +25,7 @@ class ServerTest(unittest.TestCase):
         self.addCleanup(folder.cleanup)
         self.store = Store(Path(folder.name))
         self.store.save_video({"id": VIDEO, "title": "t", "duration": 1000, "scenes": [{"title": "", "lines": [{}]}]})
-        self.server = ThreadingHTTPServer(("127.0.0.1", 0), type("Quiet", (Handler,), {"store": self.store, "listener": SimpleNamespace(progress={}), "log_message": lambda *_: None}))
+        self.server = ThreadingHTTPServer(("127.0.0.1", 0), type("Quiet", (Handler,), {"store": self.store, "log_message": lambda *_: None}))
         self.addCleanup(self.server.server_close)
         self.addCleanup(self.server.shutdown)
         threading.Thread(target=self.server.serve_forever, daemon=True).start()
@@ -45,6 +45,7 @@ class ServerTest(unittest.TestCase):
         self.assertEqual(self.store.take_path(VIDEO, 0).read_bytes(), TAKE)
 
     def test_delete_waits_for_a_take_being_saved(self):
+        self.server.RequestHandlerClass.listener = SimpleNamespace(progress={})
         save = self.store.save_take
         replies = []
         delete = threading.Thread(target=lambda: replies.append(self.send(f"DELETE /api/videos/{VIDEO} HTTP/1.1\r\nHost: localhost")))
