@@ -264,29 +264,31 @@ class Handler(BaseHTTPRequestHandler):
     def put(self):
         if match := WAVE_PATH.fullmatch(self.path):
             wave = self.read_body(WAVE_LIMIT)
-            if len(wave) != math.ceil(self.require_video(match[1])["duration"] / WAVE_STEP_MS):
-                raise Refused(400, "bad_request")
-            with audio_lock(match[1]):
+            with audio_lock(match[1]), EDIT_LOCK:
+                if len(wave) != math.ceil(self.require_video(match[1])["duration"] / WAVE_STEP_MS):
+                    raise Refused(400, "bad_request")
                 self.store.save_wave(match[1], wave)
             return self.send_json(200, {"wave": True})
         if match := LINE_PATH.fullmatch(self.path):
             return self.correct_line(match[1], int(match[2]))
         if match := PLACE_PATH.fullmatch(self.path):
             line = int(match[2])
-            if line >= count_lines(self.require_video(match[1])):
-                raise Refused(404, "not_found")
-            self.store.save_place(match[1], line)
+            with EDIT_LOCK:
+                if line >= count_lines(self.require_video(match[1])):
+                    raise Refused(404, "not_found")
+                self.store.save_place(match[1], line)
             return self.send_json(200, {"place": line})
         match = TAKE_PATH.fullmatch(self.path)
         if not match:
             raise Refused(404, "not_found")
         audio = self.read_body(TAKE_LIMIT)
         line = int(match[2])
-        if line >= count_lines(self.require_video(match[1])):
-            raise Refused(404, "not_found")
         if audio[:4] != b"RIFF" or audio[8:12] != b"WAVE":
             raise Refused(400, "wav_required")
-        self.store.save_take(match[1], line, audio)
+        with EDIT_LOCK:
+            if line >= count_lines(self.require_video(match[1])):
+                raise Refused(404, "not_found")
+            self.store.save_take(match[1], line, audio)
         self.send_json(200, {"line": line})
 
     def add_file(self):

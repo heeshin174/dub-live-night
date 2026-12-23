@@ -66,11 +66,10 @@ class Store:
         return [f.parent.name for f in files]
 
     def load_video(self, video_id):
-        path = self.root / video_id / "video.json"
-        if not path.exists():
-            return None
         try:
-            return json.loads(path.read_text(encoding="utf-8"))
+            return json.loads((self.root / video_id / "video.json").read_text(encoding="utf-8"))
+        except FileNotFoundError:
+            return None
         except (OSError, ValueError) as error:
             raise CorruptVideo(video_id) from error
 

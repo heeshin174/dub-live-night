@@ -7,6 +7,7 @@ import threading
 import unittest
 from http.server import ThreadingHTTPServer
 from pathlib import Path
+from types import SimpleNamespace
 from unittest.mock import patch
 
 sys.path.insert(0, str(Path(__file__).resolve().parent.parent / "src"))
@@ -24,7 +25,7 @@ class ServerTest(unittest.TestCase):
         self.addCleanup(folder.cleanup)
         self.store = Store(Path(folder.name))
         self.store.save_video({"id": VIDEO, "title": "t", "duration": 1000, "scenes": [{"title": "", "lines": [{}]}]})
-        self.server = ThreadingHTTPServer(("127.0.0.1", 0), type("Quiet", (Handler,), {"store": self.store, "log_message": lambda *_: None}))
+        self.server = ThreadingHTTPServer(("127.0.0.1", 0), type("Quiet", (Handler,), {"store": self.store, "listener": SimpleNamespace(progress={}), "log_message": lambda *_: None}))
         self.addCleanup(self.server.server_close)
         self.addCleanup(self.server.shutdown)
         threading.Thread(target=self.server.serve_forever, daemon=True).start()
@@ -57,6 +58,22 @@ class ServerTest(unittest.TestCase):
         self.send(f"DELETE /api/videos/{VIDEO}/audio HTTP/1.1\r\nHost: localhost")
         self.send(ask, b"{}")
         self.assertEqual(log.read_text(), "run\nrun\n")
+
+    def test_delete_waits_for_a_take_being_saved(self):
+        save = self.store.save_take
+        replies = []
+        delete = threading.Thread(target=lambda: replies.append(self.send(f"DELETE /api/videos/{VIDEO} HTTP/1.1\r\nHost: localhost")))
+
+        def save_during_delete(*take):
+            delete.start()
+            delete.join(0.5)
+            save(*take)
+
+        with patch.object(self.store, "save_take", save_during_delete):
+            self.assertIn(b" 200 ", self.put(TAKE, len(TAKE)))
+        delete.join()
+        self.assertIn(b" 200 ", replies[0])
+        self.assertFalse(self.store.has(VIDEO))
 
     def test_foreign_host_is_refused(self):
         self.assertIn(b" 403 ", self.send("GET /api/videos HTTP/1.1\r\nHost: evil.example"))
