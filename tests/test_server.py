@@ -23,7 +23,7 @@ class ServerTest(unittest.TestCase):
         folder = tempfile.TemporaryDirectory()
         self.addCleanup(folder.cleanup)
         self.store = Store(Path(folder.name))
-        self.store.save_video({"id": VIDEO, "title": "t", "duration": 1000, "scenes": [{"title": "", "lines": [{}]}]})
+        self.store.save_video({"id": VIDEO, "title": "t", "duration": 1000, "scenes": [{"title": "", "lines": [{"start": 0, "end": 1000}]}]})
         self.server = ThreadingHTTPServer(("127.0.0.1", 0), type("Quiet", (Handler,), {"store": self.store, "log_message": lambda *_: None}))
         self.addCleanup(self.server.server_close)
         self.addCleanup(self.server.shutdown)
@@ -57,6 +57,11 @@ class ServerTest(unittest.TestCase):
         self.send(f"DELETE /api/videos/{VIDEO}/audio HTTP/1.1\r\nHost: localhost")
         self.send(ask, b"{}")
         self.assertEqual(log.read_text(), "run\nrun\n")
+
+    def test_text_that_cannot_be_saved_is_refused(self):
+        body = b'{"text": "a\\ud800"}'
+        reply = self.send(f"PUT /api/videos/{VIDEO}/lines/0 HTTP/1.1\r\nHost: localhost\r\nContent-Length: {len(body)}", body)
+        self.assertIn(b" 400 ", reply)
 
     def test_foreign_host_is_refused(self):
         self.assertIn(b" 403 ", self.send("GET /api/videos HTTP/1.1\r\nHost: evil.example"))
