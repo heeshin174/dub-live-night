@@ -39,6 +39,7 @@ const MESSAGES = {
   listen_missing: "Whisper is not installed yet, so the app cannot write the lines of files and links outside YouTube. The README says how to add it.",
   listen_failed: "The lines could not be written. Add the file or link again to retry; the server log has the reason.",
   still_listening: "Whisper is still writing the lines of this video. Delete it when that is done.",
+  not_found: "This video is no longer in the app. It may have been deleted.",
   no_speech: "No speech was found in this video.",
   data_corrupt: "The saved file of this video is damaged.",
   insecure_page: "The browser only allows the microphone on localhost or HTTPS.",
@@ -74,6 +75,7 @@ let waveJob = null;
 let keys = {};
 let noticeTimer = 0;
 let placeSaved = Promise.resolve();
+let takeSaved = Promise.resolve();
 let visit = 0;
 
 function h(tag, props, ...children) {
@@ -359,7 +361,17 @@ function videoCard(item, refresh) {
   const face = cardFace(item);
   const slot = h("div", { class: "slot" });
   const close = () => slot.replaceChildren(face, h("button", { type: "button", class: "delete", "aria-label": `Delete ${title}`, onclick: ask }, "✕"));
-  const ask = () => {
+  const ask = async ({ currentTarget: cross }) => {
+    cross.disabled = true;
+    let current;
+    try {
+      current = (await api("/api/videos")).find(({ id }) => id === item.id);
+      if (!current) throw new Error("not_found");
+    } catch (error) {
+      cross.disabled = false;
+      report(error);
+      return refresh();
+    }
     const keep = h("button", { type: "button", onclick: close }, "Keep");
     const confirm = h("button", { type: "button", class: "danger" }, "Delete");
     confirm.onclick = async () => {
@@ -375,7 +387,7 @@ function videoCard(item, refresh) {
       }
       await refresh();
     };
-    const lost = item.takes ? `the video and your ${item.takes} ${item.takes === 1 ? "take" : "takes"}` : "the video";
+    const lost = current.takes ? `the video and your ${current.takes} ${current.takes === 1 ? "take" : "takes"}` : "the video";
     slot.replaceChildren(h("div", { class: "card" }, h("h3", null, title), h("p", null, `This deletes ${lost} for good.`), h("div", { class: "row" }, confirm, keep)));
     keep.focus();
   };
@@ -707,7 +719,9 @@ async function saveTake(line, samples, previous) {
   const dub = { takes, buffers };
   setPhase("saving");
   try {
-    await api(`/api/videos/${video.id}/takes/${line.number}`, { method: "PUT", body: voice.encodeWav(samples) });
+    const saved = api(`/api/videos/${video.id}/takes/${line.number}`, { method: "PUT", body: voice.encodeWav(samples) });
+    takeSaved = saved.catch(() => {});
+    await saved;
     dub.takes.add(line.number);
     const buffer = voice.audio.createBuffer(1, samples.length, voice.audio.sampleRate);
     buffer.copyToChannel(samples, 0);
@@ -784,8 +798,9 @@ function watchScreen(index) {
   label();
 }
 
-async function openVideo(id, here) {
-  if (video?.id === id && dubs.has(id)) return;
+async function openVideo(id, here, onStage) {
+  if (onStage && video?.id === id && dubs.has(id)) return;
+  await Promise.all([placeSaved, takeSaved]);
   const loaded = await api(`/api/videos/${id}`);
   if (here !== visit) return;
   video = loaded;
@@ -794,13 +809,19 @@ async function openVideo(id, here) {
   lines.forEach((line, number) => { line.number = number; });
   if (!dubs.has(id)) dubs.set(id, { takes: new Set(), buffers: new Map() });
   ({ takes, buffers } = dubs.get(id));
+  for (const number of takes) {
+    if (video.takes.includes(number)) continue;
+    takes.delete(number);
+    buffers.delete(number);
+  }
   video.takes.forEach((number) => takes.add(number));
   loadWave(loaded);
 }
 
 async function loadWave({ id, duration, wave: saved }) {
+  if (waves.has(id)) return;
   waveJob?.abort();
-  if (waves.get(id)) return;
+  for (const [other, wave] of waves) if (wave === null) waves.delete(other);
   const job = new AbortController();
   waveJob = job;
   waves.set(id, null);
@@ -850,7 +871,7 @@ async function route() {
   const [, id, page, index] = location.hash.split("/");
   const onStage = page === "record" || page === "watch";
   try {
-    if (id) await openVideo(id, here);
+    if (id) await openVideo(id, here, onStage);
     if (here !== visit) return;
     $("stage").hidden = !onStage;
     screen.hidden = onStage;
