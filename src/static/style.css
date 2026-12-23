@@ -102,7 +102,8 @@ a.card:hover { background: #1d2468; }
 .wave { display: block; width: 100%; height: 56px; background: #0a0d33; border: 1px solid var(--edge); border-radius: 6px; }
 .record { min-width: 150px; min-height: 54px; border: 2px solid var(--red); border-radius: 27px; background: #4b0f34; font-size: 16px; }
 .live ~ #controls .record { background: var(--red); }
-.hint { font-size: 12px; color: var(--dim); }
+.center button { min-width: 156px; }
+kbd { margin-left: 8px; padding: 0 4px; font: inherit; font-size: 11px; line-height: 16px; border: 1px solid; border-radius: 4px; opacity: .7; }
 .segments { display: flex; gap: 4px; }
 .segments a { flex: 1; padding: 12px 0; }
 .segments a::before { content: ""; display: block; height: 6px; background: var(--raised); }
@@ -122,7 +123,7 @@ input[type="range"]::-webkit-slider-thumb { appearance: none; width: 18px; heigh
 @media (max-width: 600px) {
   .title { order: 3; flex-basis: 100%; }
   .step { padding: 8px 8px; font-size: 11px; }
-  .hint { display: none; }
+  kbd { display: none; }
   .center { flex-wrap: nowrap; }
   .center button { flex: 1 1 0; min-width: 0; padding: 8px 4px; font-size: 13px; }
   .import button { flex: 1 1 100%; }

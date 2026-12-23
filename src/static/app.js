@@ -18,7 +18,6 @@ const PREFETCH_MS = 20000;
 const STALL_MS = 250;
 const QUIET_LEVEL = 25;
 const LISTEN_CHECK_MS = 2000;
-const DOUBLE_PRESS_MS = 400;
 const MESSAGES = {
   bad_link: "That is not a video link.",
   video_unavailable: "YouTube does not offer this video. It may be private, removed or age-restricted.",
@@ -89,6 +88,10 @@ function h(tag, props, ...children) {
   }
   el.append(...children.filter((child) => child !== null));
   return el;
+}
+
+function keyed(label, key) {
+  return [label, h("kbd", { "aria-hidden": "true" }, key)];
 }
 
 function clock(milliseconds) {
@@ -525,10 +528,10 @@ function drawWave(canvas, line, peaks, position) {
 }
 
 function correctLine(line) {
-  if (!["idle", "hearing"].includes(booth.phase) || booth.correcting) return;
+  if (booth.phase !== "idle" || booth.correcting) return;
   stop();
   const usual = keys;
-  keys = { r: toggleRecord, o: hearOriginal };
+  keys = { o: hearOriginal, s: hearOriginal };
   booth.correcting = true;
   setPhase("idle");
   const here = visit;
@@ -567,7 +570,7 @@ async function recordScreen(line) {
   placeSaved = placeSaved.then(() => api(place, { method: "PUT" })).catch(report);
   header("record");
   const scene = video.scenes[line.scene];
-  booth = { line, scene, phase: "idle", peaks: [], hearing: null, paused: null, heardAt: booth?.line === line ? booth.heardAt : -Infinity };
+  booth = { line, scene, phase: "idle", peaks: [], hearing: null };
   booth.lyric = lyric(line);
   booth.wave = h("canvas", { class: "wave", "aria-hidden": "true" });
   booth.original = h("button", { type: "button", onclick: hearOriginal });
@@ -588,45 +591,43 @@ async function recordScreen(line) {
     booth.wave,
     h("div", { class: "row center" }, booth.original, booth.record, booth.mine),
     h("div", { class: "row between" },
-      h("button", { type: "button", disabled: line.number === 0, onclick: () => move(-1) }, "← Back"),
-      h("span", { class: "hint" }, "R record or pause · O original · P my take · ← → lines"),
+      h("button", { type: "button", disabled: line.number === 0, onclick: () => move(-1) }, ...keyed("← Back", "A")),
       last
-        ? h("button", { type: "button", class: "gold", onclick: finish }, "✓ Finish scene")
-        : h("button", { type: "button", onclick: () => move(1) }, "Next →")),
+        ? h("button", { type: "button", class: "gold", onclick: finish }, ...keyed("✓ Finish scene", "D"))
+        : h("button", { type: "button", onclick: () => move(1) }, ...keyed("Next →", "D"))),
     h("div", { class: "segments" }, ...scene.lines.map((l, i) => h("a", {
       class: l === line ? "now" : dubbed(l) ? "done" : "",
       href: `#/${video.id}/record/${l.number}`,
       "aria-label": `Line ${i + 1}`,
     }))));
-  keys = { r: toggleRecord, o: hearOriginal, p: hearMine, ArrowLeft: () => move(-1), ArrowRight: last ? finish : () => move(1) };
+  const back = () => move(-1);
+  const next = last ? finish : () => move(1);
+  keys = { a: back, s: hearOriginal, d: next, r: toggleRecord, p: hearMine, o: hearOriginal, ArrowLeft: back, ArrowRight: next };
   setPhase("idle");
   if (dubbed(line)) {
     const here = visit;
     const buffer = await loadBuffer(line);
     if (here !== visit || booth.phase === "recording") return;
     booth.peaks = peaksOf(buffer.getChannelData(0), 120);
-    if (booth.phase === "idle") setPhase("idle");
+    drawWave(booth.wave, line, booth.peaks, null);
   }
 }
 
 function setPhase(phase) {
-  if (booth.phase === "hearing") booth.heardAt = performance.now();
   booth.phase = phase;
   const recording = phase === "recording";
   const saving = phase === "saving";
+  booth.record.replaceChildren(...keyed(recording ? "■ Stop" : saving ? "Saving…" : phase === "opening" ? "Allow the mic…" : dubbed(booth.line) ? "↺ Retake" : "● Record", "R"));
+  booth.original.replaceChildren(...keyed(booth.hearing === "original" ? "■ Stop" : "▶ Original", "S"));
+  booth.mine.replaceChildren(...keyed(booth.hearing === "mine" ? "■ Stop" : "▶ My take", "P"));
   const opening = phase === "opening";
-  const hearing = phase === "hearing";
-  const labels = { recording: "■ Stop", saving: "Saving…", opening: "Allow the mic…", hearing: "❚❚ Pause", idle: dubbed(booth.line) ? "↺ Retake" : "● Record" };
-  booth.record.textContent = labels[phase];
-  booth.original.textContent = booth.paused?.kind === "original" ? "▶ Continue" : "▶ Original";
-  booth.mine.textContent = booth.paused?.kind === "mine" ? "▶ Continue" : "▶ My take";
-  booth.record.disabled = saving || opening || (Boolean(booth.correcting) && !hearing);
+  booth.record.disabled = saving || opening || Boolean(booth.correcting);
   booth.original.disabled = recording || saving || opening;
   booth.mine.disabled = recording || saving || opening || Boolean(booth.correcting) || !dubbed(booth.line);
   $("frame").className = recording ? "live" : "";
-  if (phase === "idle" || opening) {
-    booth.lyric.draw(booth.paused?.at ?? 0);
-    drawWave(booth.wave, booth.line, booth.peaks, booth.paused?.at ?? null);
+  if (phase === "idle") {
+    booth.lyric.draw(0);
+    drawWave(booth.wave, booth.line, booth.peaks, null);
   }
 }
 
@@ -634,49 +635,38 @@ function takeLength(line) {
   return line.end - line.start + TAIL_MS;
 }
 
-function hear(kind, beginning) {
-  stop();
-  const from = booth.paused?.kind === kind ? booth.paused.at : beginning;
-  booth.paused = null;
-  booth.hearing = { kind, at: from };
-  setPhase("hearing");
-  follow(from);
-  return from;
-}
-
-function follow(position) {
-  booth.hearing.at = position;
-  booth.lyric.draw(position);
-  drawWave(booth.wave, booth.line, booth.peaks, position);
-}
-
-function pauseHearing() {
-  if (booth.hearing.at < booth.line.end) booth.paused = booth.hearing;
-  stop();
+function setHearing(kind) {
+  booth.hearing = kind;
+  setPhase("idle");
 }
 
 function hearOriginal() {
-  const { line } = booth;
+  const { line, wave } = booth;
   if (booth.original.disabled) return;
-  start(hear("original", Math.max(0, line.start - 200)), (position) => {
+  if (booth.hearing === "original") return stop();
+  start(Math.max(0, line.start - 200), (position) => {
     if (position >= line.end + 200 || player.hasEnded()) return stop();
-    follow(position);
-  }, () => setPhase("idle"));
+    booth.lyric.draw(position);
+    drawWave(wave, line, booth.peaks, position);
+  }, () => setHearing(null));
+  setHearing("original");
 }
 
-async function hearMine() {
-  const { line } = booth;
+function hearMine() {
+  const { line, wave } = booth;
   if (booth.mine.disabled) return;
-  const from = hear("mine", Math.max(0, line.start - TAKE_LEAD_MS));
-  await playDub({ from, to: line.end + TAIL_MS, cast: [line], solo: true }, follow, () => setPhase("idle"));
+  if (booth.hearing === "mine") return stop();
+  playDub({ from: Math.max(0, line.start - TAKE_LEAD_MS), to: line.end + TAIL_MS, cast: [line], solo: true }, (position) => {
+    booth.lyric.draw(position);
+    drawWave(wave, line, booth.peaks, position);
+  }, () => setHearing(null));
+  setHearing("mine");
 }
 
 async function toggleRecord() {
   if (booth.phase === "recording") return booth.finish();
-  if (booth.phase === "hearing") return pauseHearing();
-  if (booth.record.disabled || performance.now() - booth.heardAt < DOUBLE_PRESS_MS) return;
+  if (booth.record.disabled) return;
   const here = visit;
-  booth.paused = null;
   stop();
   setPhase("opening");
   try {
@@ -796,7 +786,7 @@ function watchScreen(index) {
     speaker.textContent = line ? (dubbed(line) ? "You" : "Original") : "";
     speaker.className = line && dubbed(line) ? "speaker you" : "speaker";
   };
-  const label = () => { toggle.textContent = playing ? "❚❚ Pause" : "▶ Play"; };
+  const label = () => { toggle.replaceChildren(...keyed(playing ? "❚❚ Pause" : "▶ Play", "S")); };
   const play = async (position) => {
     stop();
     playing = true;
@@ -825,7 +815,7 @@ function watchScreen(index) {
       scene
         ? h("a", { class: "button gold", href: `#/${video.id}/watch` }, "Whole video")
         : h("a", { class: "button gold", href: `#/${video.id}/watch/${recordingLine().scene}` }, `Scene ${recordingLine().scene + 1} only`)));
-  keys = { " ": () => toggle.click() };
+  keys = { s: () => toggle.click(), " ": () => toggle.click() };
   draw(from);
   label();
 }
@@ -939,7 +929,7 @@ function keyName({ key, code }) {
 
 addEventListener("keydown", (event) => {
   const action = keys[keyName(event)];
-  const typing = event.target.matches("input, select, button, a") && (event.key === " " || event.target.matches("input"));
+  const typing = event.target.matches("input, select, button, a") && (event.key === " " || event.target.matches("input[type='text']"));
   if (!action || typing || event.repeat || event.ctrlKey || event.metaKey || event.altKey) return;
   event.preventDefault();
   action();
