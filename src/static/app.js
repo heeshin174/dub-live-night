@@ -226,14 +226,14 @@ function header(step, scene) {
 }
 
 function tabs(step, scene) {
-  const tab = (name, label, href, onclick = null) => h("a", { class: name === step ? "step on" : "step", href, onclick }, label);
+  const tab = (name, label, href, onclick = null) => h("a", { class: name === step ? "step on" : "step", href, onclick }, ...keyed(...label));
   const watch = `#/${video.id}/watch/${scene}`;
   return [
     h("span", { class: "title" }, video.title),
     h("nav", null,
-      tab("scenes", "1 Scenes", `#/${video.id}`),
-      tab("record", "2 Record", `#/${video.id}/record/${recordingLine().number}`),
-      tab("watch", "3 Watch", watch, () => { if (location.hash === watch) route(); })),
+      tab("scenes", ["Scenes", "1"], `#/${video.id}`),
+      tab("record", ["Record", "2"], `#/${video.id}/record/${recordingLine().number}`),
+      tab("watch", ["Watch", "3"], watch, () => { if (location.hash === watch) route(); })),
   ];
 }
 
