@@ -892,8 +892,8 @@ async function route() {
   visit += 1;
   const here = visit;
   cancelRecording("left");
-  keys = {};
   const [, id, page, index] = location.hash.split("/");
+  keys = id ? tabKeys() : {};
   const onStage = page === "record" || page === "watch";
   const loading = (text) => h("p", { class: "where" }, text);
   if (onStage) controls.replaceChildren(loading("Loading the player…"));
