@@ -337,6 +337,13 @@ async function homeScreen(here) {
     cards = next;
     [...cards.values()].forEach((card, i) => {
       if (grid.children[i] !== card) grid.insertBefore(card, grid.children[i] ?? null);
+      delete card.dataset.key;
+    });
+    keys = {};
+    items.filter((item) => !item.error && !("listening" in item)).slice(0, 9).forEach((item, i) => {
+      const card = cards.get(JSON.stringify(item));
+      card.dataset.key = i + 1;
+      keys[i + 1] = () => card.querySelector("a.card")?.click();
     });
     if (items.some((item) => "listening" in item && !item.error)) timer = setTimeout(refresh, LISTEN_CHECK_MS);
   };
