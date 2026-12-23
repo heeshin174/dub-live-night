@@ -77,6 +77,7 @@ let noticeTimer = 0;
 let placeSaved = Promise.resolve();
 let takeSaved = Promise.resolve();
 let visit = 0;
+let tabbing = false;
 
 function h(tag, props, ...children) {
   const el = document.createElement(tag);
@@ -934,5 +935,10 @@ addEventListener("keydown", (event) => {
   event.preventDefault();
   action();
 });
+addEventListener("keydown", ({ key }) => { tabbing = key === "Tab"; });
+for (const other of ["keyup", "pointerdown"]) addEventListener(other, () => { tabbing = false; });
+addEventListener("blur", () => setTimeout(() => {
+  if (!tabbing && document.activeElement.matches("#frame iframe")) document.activeElement.blur();
+}));
 document.addEventListener("visibilitychange", () => { if (document.hidden) cancelRecording("hidden"); });
 route();
