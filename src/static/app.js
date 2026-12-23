@@ -38,6 +38,7 @@ const MESSAGES = {
   disk_full: "There is not enough free disk space for that file.",
   listen_missing: "Whisper is not installed yet, so the app cannot write the lines of files and links outside YouTube. The README says how to add it.",
   listen_failed: "The lines could not be written. Add the file or link again to retry; the server log has the reason.",
+  still_listening: "Whisper is still writing the lines of this video. Delete it when that is done.",
   no_speech: "No speech was found in this video.",
   data_corrupt: "The saved file of this video is damaged.",
   insecure_page: "The browser only allows the microphone on localhost or HTTPS.",
@@ -353,11 +354,43 @@ function languageName(code) {
 }
 
 function videoCard(item, refresh) {
-  if (item.error) {
-    const remove = () => api(`/api/videos/${item.id}`, { method: "DELETE" }).catch(report).then(refresh);
-    return h("div", { class: "card" }, h("h3", null, item.title ?? item.id), h("p", null, MESSAGES[item.error]),
-      ...("listening" in item ? [h("button", { type: "button", onclick: remove }, "Remove")] : []));
-  }
+  if ("listening" in item && !item.error) return cardFace(item);
+  const title = item.title ?? item.id;
+  const face = cardFace(item);
+  const slot = h("div", { class: "slot" });
+  const close = () => slot.replaceChildren(face, h("button", { type: "button", class: "delete", "aria-label": `Delete ${title}`, onclick: ask }, "✕"));
+  const ask = () => {
+    const keep = h("button", { type: "button", onclick: close }, "Keep");
+    const confirm = h("button", { type: "button", class: "danger" }, "Delete");
+    confirm.onclick = async () => {
+      keep.disabled = true;
+      confirm.disabled = true;
+      confirm.textContent = "Deleting…";
+      try {
+        await api(`/api/videos/${item.id}`, { method: "DELETE" });
+        forget(item.id);
+      } catch (error) {
+        report(error);
+        close();
+      }
+      await refresh();
+    };
+    const lost = item.takes ? `the video and your ${item.takes} ${item.takes === 1 ? "take" : "takes"}` : "the video";
+    slot.replaceChildren(h("div", { class: "card" }, h("h3", null, title), h("p", null, `This deletes ${lost} for good.`), h("div", { class: "row" }, confirm, keep)));
+    keep.focus();
+  };
+  close();
+  return slot;
+}
+
+function forget(id) {
+  dubs.delete(id);
+  waves.delete(id);
+  if (video?.id === id) waveJob?.abort();
+}
+
+function cardFace(item) {
+  if (item.error) return h("div", { class: "card" }, h("h3", null, item.title ?? item.id), h("p", null, MESSAGES[item.error]));
   if ("listening" in item) {
     const percent = Math.floor(item.listening * 100);
     return h("div", { class: "card" }, h("h3", null, item.title),
@@ -752,7 +785,7 @@ function watchScreen(index) {
 }
 
 async function openVideo(id, here) {
-  if (video?.id === id) return;
+  if (video?.id === id && dubs.has(id)) return;
   const loaded = await api(`/api/videos/${id}`);
   if (here !== visit) return;
   video = loaded;
@@ -772,7 +805,9 @@ async function loadWave({ id, duration, wave: saved }) {
   waveJob = job;
   waves.set(id, null);
   try {
-    waves.set(id, saved ? await savedWave(id) : await makeWave(id, duration, job.signal));
+    const wave = saved ? await savedWave(id) : await makeWave(id, duration, job.signal);
+    if (job.signal.aborted) return;
+    waves.set(id, wave);
   } catch (error) {
     if (job.signal.aborted) return;
     waves.set(id, false);

@@ -138,7 +138,7 @@ def summary(store, video_id):
     try:
         video = store.load_video(video_id)
     except CorruptVideo:
-        return {"id": video_id, "error": "data_corrupt"}
+        return {"id": video_id, "error": "data_corrupt", "takes": len(store.take_numbers(video_id))}
     return {
         "id": video_id,
         "title": video["title"],
@@ -211,8 +211,9 @@ class Handler(BaseHTTPRequestHandler):
             name, kind = PAGES[self.path]
             return self.send_body(200, kind, (STATIC / name).read_bytes())
         if self.path == "/api/videos":
-            waiting = list(unfinished(self.store, self.listener))
-            return self.send_json(200, waiting + [summary(self.store, i) for i in self.store.video_ids()])
+            with FILE_LOCK:
+                videos = [*unfinished(self.store, self.listener), *(summary(self.store, i) for i in self.store.video_ids())]
+            return self.send_json(200, videos)
         if self.path == "/api/listener":
             return self.send_json(200, {"installed": installed(), "room": shutil.disk_usage(self.store.root).free - SPARE_DISK})
         if match := MEDIA_PATH.fullmatch(self.path):
@@ -380,16 +381,18 @@ class Handler(BaseHTTPRequestHandler):
                 self.wfile.write(piece)
                 left -= len(piece)
 
-    def remove_failed(self, video_id):
-        with FILE_LOCK:
-            if video_id not in self.store.pending_ids() or video_id in self.listener.progress:
+    def delete_video(self, video_id):
+        with FILE_LOCK, EDIT_LOCK:
+            if video_id in self.listener.progress:
+                raise Refused(409, "still_listening")
+            if not self.store.has(video_id):
                 raise Refused(404, "not_found")
             self.store.drop_video(video_id)
         self.send_json(200, {"removed": video_id})
 
     def delete(self):
         if match := VIDEO_PATH.fullmatch(self.path):
-            return self.remove_failed(match[1])
+            return self.delete_video(match[1])
         match = AUDIO_PATH.fullmatch(self.path)
         if not match:
             raise Refused(404, "not_found")

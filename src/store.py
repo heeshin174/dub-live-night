@@ -18,7 +18,10 @@ class Store:
 
     def drop_unfinished(self):
         for file in self.root.glob(f"*{UNFINISHED}"):
-            file.unlink()
+            if file.is_dir():
+                shutil.rmtree(file)
+            else:
+                file.unlink()
 
     def unfinished_file(self):
         handle, name = tempfile.mkstemp(dir=self.root, suffix=UNFINISHED)
@@ -47,8 +50,13 @@ class Store:
     def save_pending(self, pending):
         write_atomically(self.root / pending["id"] / "pending.json", json.dumps(pending, ensure_ascii=False).encode())
 
+    def has(self, video_id):
+        return (self.root / video_id).is_dir()
+
     def drop_video(self, video_id):
-        shutil.rmtree(self.root / video_id)
+        leaving = tempfile.mkdtemp(dir=self.root, suffix=UNFINISHED)
+        os.replace(self.root / video_id, os.path.join(leaving, video_id))
+        shutil.rmtree(leaving)
 
     def drop_pending(self, video_id):
         (self.root / video_id / "pending.json").unlink(missing_ok=True)
