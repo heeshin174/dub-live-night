@@ -105,6 +105,7 @@ a.card:hover { background: #1d2468; }
 .center button { flex: 0 1 208px; white-space: nowrap; }
 kbd { margin-left: 4px; padding: 0 4px; font: inherit; font-size: 11px; line-height: 16px; border: 1px solid; border-radius: 4px; opacity: .7; }
 kbd:first-of-type { margin-left: 8px; }
+.step kbd { background: var(--gold); border-color: var(--gold); color: #2a1b00; opacity: 1; }
 .segments { display: flex; gap: 4px; }
 .segments a { flex: 1; padding: 12px 0; }
 .segments a::before { content: ""; display: block; height: 6px; background: var(--raised); }
