@@ -514,7 +514,7 @@ async function recordScreen(line) {
   placeSaved = placeSaved.then(() => api(place, { method: "PUT" })).catch(report);
   header("record");
   const scene = video.scenes[line.scene];
-  booth = { line, scene, phase: "idle", peaks: [], hearing: null, paused: null, heardAt: -Infinity };
+  booth = { line, scene, phase: "idle", peaks: [], hearing: null, paused: null, heardAt: booth?.line === line ? booth.heardAt : -Infinity };
   booth.lyric = lyric(line);
   booth.wave = h("canvas", { class: "wave", "aria-hidden": "true" });
   booth.original = h("button", { type: "button", onclick: hearOriginal });
