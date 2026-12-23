@@ -91,8 +91,8 @@ function h(tag, props, ...children) {
   return el;
 }
 
-function keyed(label, key) {
-  return [label, h("kbd", { "aria-hidden": "true" }, key)];
+function keyed(label, ...names) {
+  return [label, ...names.map((name) => h("kbd", { "aria-hidden": "true" }, name))];
 }
 
 function clock(milliseconds) {
@@ -235,6 +235,10 @@ function tabs(step, scene) {
       tab("record", "2 Record", `#/${video.id}/record/${recordingLine().number}`),
       tab("watch", "3 Watch", watch, () => { if (location.hash === watch) route(); })),
   ];
+}
+
+function tabKeys() {
+  return Object.fromEntries([...document.querySelectorAll(".step")].map((tab, i) => [i + 1, () => tab.click()]));
 }
 
 function nextLine() {
@@ -432,6 +436,7 @@ function cardFace(item) {
 
 function scenesScreen() {
   header("scenes");
+  keys = tabKeys();
   const done = lines.filter(dubbed).length;
   screen.replaceChildren(
     h("div", { class: "bar" },
@@ -532,7 +537,7 @@ function correctLine(line) {
   if (booth.phase !== "idle" || booth.correcting) return;
   stop();
   const usual = keys;
-  keys = { o: hearOriginal, s: hearOriginal };
+  keys = { s: hearOriginal, " ": hearOriginal, o: hearOriginal };
   booth.correcting = true;
   setPhase("idle");
   const here = visit;
@@ -603,7 +608,7 @@ async function recordScreen(line) {
     }))));
   const back = () => move(-1);
   const next = last ? finish : () => move(1);
-  keys = { a: back, s: hearOriginal, d: next, r: toggleRecord, p: hearMine, o: hearOriginal, ArrowLeft: back, ArrowRight: next };
+  keys = { ...tabKeys(), a: back, s: hearOriginal, " ": hearOriginal, d: next, f: hearMine, r: toggleRecord, o: hearOriginal, ArrowLeft: back, ArrowRight: next };
   setPhase("idle");
   if (dubbed(line)) {
     const here = visit;
@@ -619,8 +624,8 @@ function setPhase(phase) {
   const recording = phase === "recording";
   const saving = phase === "saving";
   booth.record.replaceChildren(...keyed(recording ? "■ Stop" : saving ? "Saving…" : phase === "opening" ? "Allow the mic…" : dubbed(booth.line) ? "↺ Retake" : "● Record", "R"));
-  booth.original.replaceChildren(...keyed(booth.hearing === "original" ? "■ Stop" : "▶ Original", "S"));
-  booth.mine.replaceChildren(...keyed(booth.hearing === "mine" ? "■ Stop" : "▶ My take", "P"));
+  booth.original.replaceChildren(...keyed(booth.hearing === "original" ? "■ Stop" : "▶ Original", "S", "Space"));
+  booth.mine.replaceChildren(...keyed(booth.hearing === "mine" ? "■ Stop" : "▶ My take", "F"));
   const opening = phase === "opening";
   booth.record.disabled = saving || opening || Boolean(booth.correcting);
   booth.original.disabled = recording || saving || opening;
@@ -787,7 +792,7 @@ function watchScreen(index) {
     speaker.textContent = line ? (dubbed(line) ? "You" : "Original") : "";
     speaker.className = line && dubbed(line) ? "speaker you" : "speaker";
   };
-  const label = () => { toggle.replaceChildren(...keyed(playing ? "❚❚ Pause" : "▶ Play", "S")); };
+  const label = () => { toggle.replaceChildren(...keyed(playing ? "❚❚ Pause" : "▶ Play", "S", "Space")); };
   const play = async (position) => {
     stop();
     playing = true;
@@ -805,6 +810,9 @@ function watchScreen(index) {
     draw(target);
   };
   seek.onchange = () => play(at);
+  const other = scene
+    ? h("a", { class: "button gold", href: `#/${video.id}/watch` }, ...keyed("Whole video", "W"))
+    : h("a", { class: "button gold", href: `#/${video.id}/watch/${recordingLine().scene}` }, ...keyed(`Scene ${recordingLine().scene + 1} only`, "W"));
   const done = range.filter(dubbed).length;
   controls.replaceChildren(
     h("p", { class: "where" }, scene ? `Scene ${index + 1} of ${video.scenes.length}` : "Whole video", h("b", null, `${done} / ${range.length} lines in your voice`)),
@@ -813,10 +821,8 @@ function watchScreen(index) {
     h("div", { class: "row between" },
       toggle,
       time,
-      scene
-        ? h("a", { class: "button gold", href: `#/${video.id}/watch` }, "Whole video")
-        : h("a", { class: "button gold", href: `#/${video.id}/watch/${recordingLine().scene}` }, `Scene ${recordingLine().scene + 1} only`)));
-  keys = { s: () => toggle.click(), " ": () => toggle.click() };
+      other));
+  keys = { ...tabKeys(), s: () => toggle.click(), " ": () => toggle.click(), w: () => other.click() };
   draw(from);
   label();
 }
@@ -886,8 +892,8 @@ async function route() {
   visit += 1;
   const here = visit;
   cancelRecording("left");
-  keys = {};
   const [, id, page, index] = location.hash.split("/");
+  keys = id ? tabKeys() : {};
   const onStage = page === "record" || page === "watch";
   const loading = (text) => h("p", { class: "where" }, text);
   if (onStage) controls.replaceChildren(loading("Loading the player…"));
@@ -930,10 +936,13 @@ function keyName({ key, code }) {
 
 addEventListener("keydown", (event) => {
   const action = keys[keyName(event)];
-  const typing = event.target.matches("input, select, button, a") && (event.key === " " || event.target.matches("input[type='text']"));
-  if (!action || typing || event.repeat || event.ctrlKey || event.metaKey || event.altKey) return;
+  const typing = event.target.matches("input[type='text']") || (event.key === " " && event.target.matches("button, a, select"));
+  if (!action || typing || event.ctrlKey || event.metaKey || event.altKey) return;
   event.preventDefault();
-  action();
+  if (!event.repeat) action();
+});
+addEventListener("click", ({ detail }) => {
+  if (detail && document.activeElement.matches("button, a")) document.activeElement.blur();
 });
 addEventListener("keydown", ({ key }) => { tabbing = key === "Tab"; });
 for (const other of ["keyup", "pointerdown"]) addEventListener(other, () => { tabbing = false; });
