@@ -7,6 +7,7 @@ import threading
 import unittest
 from http.server import ThreadingHTTPServer
 from pathlib import Path
+from types import SimpleNamespace
 from unittest.mock import patch
 
 sys.path.insert(0, str(Path(__file__).resolve().parent.parent / "src"))
@@ -42,6 +43,23 @@ class ServerTest(unittest.TestCase):
         self.assertIn(b" 200 ", self.put(TAKE, len(TAKE)))
         self.assertNotIn(b" 200 ", self.put(TAKE[:500], len(TAKE)))
         self.assertEqual(self.store.take_path(VIDEO, 0).read_bytes(), TAKE)
+
+    def test_delete_waits_for_a_take_being_saved(self):
+        self.server.RequestHandlerClass.listener = SimpleNamespace(progress={})
+        save = self.store.save_take
+        replies = []
+        delete = threading.Thread(target=lambda: replies.append(self.send(f"DELETE /api/videos/{VIDEO} HTTP/1.1\r\nHost: localhost")))
+
+        def save_during_delete(*take):
+            delete.start()
+            delete.join(0.5)
+            save(*take)
+
+        with patch.object(self.store, "save_take", save_during_delete):
+            self.assertIn(b" 200 ", self.put(TAKE, len(TAKE)))
+        delete.join()
+        self.assertIn(b" 200 ", replies[0])
+        self.assertFalse(self.store.has(VIDEO))
 
     def test_asking_again_for_the_audio_does_not_download_it_again(self):
         tools = Path(self.enterContext(tempfile.TemporaryDirectory()))
