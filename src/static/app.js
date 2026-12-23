@@ -18,6 +18,8 @@ const PREFETCH_MS = 20000;
 const STALL_MS = 250;
 const QUIET_LEVEL = 25;
 const LISTEN_CHECK_MS = 2000;
+const ASK_MS = 5000;
+const READ_MS = 600;
 const MESSAGES = {
   bad_link: "That is not a video link.",
   video_unavailable: "YouTube does not offer this video. It may be private, removed or age-restricted.",
@@ -38,6 +40,8 @@ const MESSAGES = {
   disk_full: "There is not enough free disk space for that file.",
   listen_missing: "Whisper is not installed yet, so the app cannot write the lines of files and links outside YouTube. The README says how to add it.",
   listen_failed: "The lines could not be written. Add the file or link again to retry; the server log has the reason.",
+  still_listening: "Whisper is still writing the lines of this video. Delete it when that is done.",
+  not_found: "This video is no longer in the app. It may have been deleted.",
   no_speech: "No speech was found in this video.",
   data_corrupt: "The saved file of this video is damaged.",
   insecure_page: "The browser only allows the microphone on localhost or HTTPS.",
@@ -73,7 +77,9 @@ let waveJob = null;
 let keys = {};
 let noticeTimer = 0;
 let placeSaved = Promise.resolve();
+let takeSaved = Promise.resolve();
 let visit = 0;
+let tabbing = false;
 
 function h(tag, props, ...children) {
   const el = document.createElement(tag);
@@ -85,6 +91,10 @@ function h(tag, props, ...children) {
   }
   el.append(...children.filter((child) => child !== null));
   return el;
+}
+
+function keyed(label, ...names) {
+  return [label, ...names.map((name) => h("kbd", { "aria-hidden": "true" }, name))];
 }
 
 function clock(milliseconds) {
@@ -218,15 +228,19 @@ function header(step, scene) {
 }
 
 function tabs(step, scene) {
-  const tab = (name, label, href, onclick = null) => h("a", { class: name === step ? "step on" : "step", href, onclick }, label);
+  const tab = (name, label, href, onclick = null) => h("a", { class: name === step ? "step on" : "step", href, onclick }, ...keyed(...label));
   const watch = `#/${video.id}/watch/${scene}`;
   return [
     h("span", { class: "title" }, video.title),
     h("nav", null,
-      tab("scenes", "1 Scenes", `#/${video.id}`),
-      tab("record", "2 Record", `#/${video.id}/record/${recordingLine().number}`),
-      tab("watch", "3 Watch", watch, () => { if (location.hash === watch) route(); })),
+      tab("scenes", ["Scenes", "1"], `#/${video.id}`),
+      tab("record", ["Record", "2"], `#/${video.id}/record/${recordingLine().number}`),
+      tab("watch", ["Watch", "3"], watch, () => { if (location.hash === watch) route(); })),
   ];
+}
+
+function tabKeys() {
+  return Object.fromEntries([...document.querySelectorAll(".step")].map((tab, i) => [i + 1, () => tab.click()]));
 }
 
 function nextLine() {
@@ -277,7 +291,7 @@ function fileButton(added) {
 }
 
 async function homeScreen(here) {
-  const videos = await api("/api/videos");
+  const videos = await api("/api/videos").catch(report);
   if (here !== visit) return;
   header(null);
   const link = h("input", { type: "text", name: "link", placeholder: "Paste a YouTube or X link", "aria-label": "Video link", autocomplete: "off", required: true });
@@ -325,6 +339,13 @@ async function homeScreen(here) {
     cards = next;
     [...cards.values()].forEach((card, i) => {
       if (grid.children[i] !== card) grid.insertBefore(card, grid.children[i] ?? null);
+      delete card.dataset.key;
+    });
+    keys = {};
+    items.filter((item) => !item.error && !("listening" in item)).slice(0, 9).forEach((item, i) => {
+      const card = cards.get(JSON.stringify(item));
+      card.dataset.key = i + 1;
+      keys[i + 1] = () => card.querySelector("a.card")?.click();
     });
     if (items.some((item) => "listening" in item && !item.error)) timer = setTimeout(refresh, LISTEN_CHECK_MS);
   };
@@ -336,7 +357,8 @@ async function homeScreen(here) {
     clearTimeout(timer);
     timer = setTimeout(refresh, LISTEN_CHECK_MS);
   };
-  list(videos);
+  list(videos ?? []);
+  if (!videos) refresh();
   screen.replaceChildren(
     h("div", { class: "hero" }, h("h1", null, "Take the ", h("b", null, "mic")), form, fileButton(refresh)),
     heading,
@@ -353,11 +375,60 @@ function languageName(code) {
 }
 
 function videoCard(item, refresh) {
-  if (item.error) {
-    const remove = () => api(`/api/videos/${item.id}`, { method: "DELETE" }).catch(report).then(refresh);
-    return h("div", { class: "card" }, h("h3", null, item.title ?? item.id), h("p", null, MESSAGES[item.error]),
-      ...("listening" in item ? [h("button", { type: "button", onclick: remove }, "Remove")] : []));
-  }
+  if ("listening" in item && !item.error) return cardFace(item);
+  const title = item.title ?? item.id;
+  const face = cardFace(item);
+  const slot = h("div", { class: "slot" });
+  const close = () => slot.replaceChildren(face, h("button", { type: "button", class: "delete", "aria-label": `Delete ${title}`, onclick: ask }, "✕"));
+  const ask = async ({ currentTarget: cross }) => {
+    cross.disabled = true;
+    let current;
+    try {
+      await takeSaved;
+      current = (await api("/api/videos")).find(({ id }) => id === item.id);
+      if (!current) throw new Error("not_found");
+    } catch (error) {
+      cross.disabled = false;
+      report(error);
+      return refresh();
+    }
+    const keep = h("button", { type: "button", onclick: close }, "Keep");
+    const confirm = h("button", { type: "button", class: "danger" }, "Delete");
+    confirm.onclick = async () => {
+      keep.disabled = true;
+      confirm.disabled = true;
+      confirm.textContent = "Deleting…";
+      try {
+        await api(`/api/videos/${item.id}`, { method: "DELETE" });
+        forget(item.id);
+      } catch (error) {
+        report(error);
+        close();
+      }
+      await refresh();
+    };
+    const lost = current.takes ? `the video and your ${current.takes} ${current.takes === 1 ? "take" : "takes"}` : "the video";
+    slot.replaceChildren(h("div", { class: "card" }, h("h3", null, title), h("p", null, `This deletes ${lost} for good.`), h("div", { class: "row" }, confirm, keep)));
+    keep.focus();
+  };
+  close();
+  return slot;
+}
+
+function forget(id) {
+  dubs.delete(id);
+  if (waveJob?.id === id) dropWaveJob();
+  waves.delete(id);
+}
+
+function dropWaveJob() {
+  waveJob.control.abort();
+  if (waves.get(waveJob.id) === null) waves.delete(waveJob.id);
+  waveJob = null;
+}
+
+function cardFace(item) {
+  if (item.error) return h("div", { class: "card" }, h("h3", null, item.title ?? item.id), h("p", null, MESSAGES[item.error]));
   if ("listening" in item) {
     const percent = Math.floor(item.listening * 100);
     return h("div", { class: "card" }, h("h3", null, item.title),
@@ -374,6 +445,7 @@ function videoCard(item, refresh) {
 
 function scenesScreen() {
   header("scenes");
+  keys = tabKeys();
   const done = lines.filter(dubbed).length;
   screen.replaceChildren(
     h("div", { class: "bar" },
@@ -474,7 +546,7 @@ function correctLine(line) {
   if (booth.phase !== "idle" || booth.correcting) return;
   stop();
   const usual = keys;
-  keys = { o: hearOriginal };
+  keys = { s: hearOriginal, " ": hearOriginal, o: hearOriginal };
   booth.correcting = true;
   setPhase("idle");
   const here = visit;
@@ -513,19 +585,21 @@ async function recordScreen(line) {
   placeSaved = placeSaved.then(() => api(place, { method: "PUT" })).catch(report);
   header("record");
   const scene = video.scenes[line.scene];
-  booth = { line, scene, phase: "idle", peaks: [] };
+  booth = { line, scene, phase: "idle", peaks: [], hearing: null };
   booth.lyric = lyric(line);
   booth.wave = h("canvas", { class: "wave", "aria-hidden": "true" });
-  booth.original = h("button", { type: "button", onclick: hearOriginal }, "▶ Original");
+  booth.original = h("button", { type: "button", onclick: hearOriginal });
   booth.record = h("button", { type: "button", class: "record", onclick: toggleRecord });
-  booth.mine = h("button", { type: "button", onclick: hearMine }, "▶ My take");
+  booth.mine = h("button", { type: "button", onclick: hearMine });
+  booth.remove = h("button", { type: "button", onkeydown: (event) => { if (event.repeat) event.preventDefault(); }, onclick: removeTake });
   const number = scene.lines.indexOf(line);
+  const busy = () => booth.phase === "saving" || booth.phase === "deleting";
   const move = (step) => {
     const target = lines[line.number + step];
-    if (target && booth.phase !== "saving") location.hash = `#/${video.id}/record/${target.number}`;
+    if (target && !busy()) location.hash = `#/${video.id}/record/${target.number}`;
   };
   const last = number === scene.lines.length - 1;
-  const finish = () => { if (booth.phase !== "saving") location.hash = `#/${video.id}/watch/${line.scene}`; };
+  const finish = () => { if (!busy()) location.hash = `#/${video.id}/watch/${line.scene}`; };
   controls.replaceChildren(
     h("p", { class: "where" }, `Scene ${line.scene + 1} of ${video.scenes.length}`,
       h("button", { type: "button", class: "correct", onclick: () => correctLine(line) }, "Correct the text"),
@@ -533,23 +607,25 @@ async function recordScreen(line) {
     booth.lyric.el,
     booth.wave,
     h("div", { class: "row center" }, booth.original, booth.record, booth.mine),
-    h("div", { class: "row between" },
-      h("button", { type: "button", disabled: line.number === 0, onclick: () => move(-1) }, "← Back"),
-      h("span", { class: "hint" }, "R record · O original · P my take · ← → lines"),
+    h("div", { class: "row between turn" },
+      h("button", { type: "button", disabled: line.number === 0, onclick: () => move(-1) }, ...keyed("← Back", "A")),
+      booth.remove,
       last
-        ? h("button", { type: "button", class: "gold", onclick: finish }, "✓ Finish scene")
-        : h("button", { type: "button", onclick: () => move(1) }, "Next →")),
+        ? h("button", { type: "button", class: "gold", onclick: finish }, ...keyed("✓ Finish scene", "D"))
+        : h("button", { type: "button", onclick: () => move(1) }, ...keyed("Next →", "D"))),
     h("div", { class: "segments" }, ...scene.lines.map((l, i) => h("a", {
       class: l === line ? "now" : dubbed(l) ? "done" : "",
       href: `#/${video.id}/record/${l.number}`,
       "aria-label": `Line ${i + 1}`,
     }))));
-  keys = { r: toggleRecord, o: hearOriginal, p: hearMine, ArrowLeft: () => move(-1), ArrowRight: last ? finish : () => move(1) };
+  const back = () => move(-1);
+  const next = last ? finish : () => move(1);
+  keys = { ...tabKeys(), a: back, s: hearOriginal, " ": hearOriginal, d: next, f: hearMine, r: toggleRecord, x: removeTake, o: hearOriginal, ArrowLeft: back, ArrowRight: next };
   setPhase("idle");
   if (dubbed(line)) {
     const here = visit;
     const buffer = await loadBuffer(line);
-    if (here !== visit || booth.phase === "recording") return;
+    if (here !== visit || booth.phase === "recording" || !dubbed(line)) return;
     booth.peaks = peaksOf(buffer.getChannelData(0), 120);
     drawWave(booth.wave, line, booth.peaks, null);
   }
@@ -559,10 +635,16 @@ function setPhase(phase) {
   booth.phase = phase;
   const recording = phase === "recording";
   const saving = phase === "saving";
-  booth.record.textContent = recording ? "■ Stop" : saving ? "Saving…" : phase === "opening" ? "Allow the mic…" : dubbed(booth.line) ? "↺ Retake" : "● Record";
+  booth.record.replaceChildren(...keyed(recording ? "■ Stop" : saving ? "Saving…" : phase === "opening" ? "Allow the mic…" : dubbed(booth.line) ? "↺ Retake" : "● Record", "R"));
+  booth.original.replaceChildren(...keyed(booth.hearing === "original" ? "■ Stop" : "▶ Original", "S", "Space"));
+  booth.mine.replaceChildren(...keyed(booth.hearing === "mine" ? "■ Stop" : "▶ My take", "F"));
   const opening = phase === "opening";
-  booth.record.disabled = saving || opening || Boolean(booth.correcting);
-  booth.original.disabled = recording || saving || opening;
+  const deleting = phase === "deleting";
+  askToRemove(false);
+  booth.remove.hidden = !deleting && !dubbed(booth.line);
+  booth.remove.disabled = phase !== "idle" || Boolean(booth.correcting);
+  booth.record.disabled = saving || deleting || opening || Boolean(booth.correcting);
+  booth.original.disabled = recording || saving || deleting || opening;
   booth.mine.disabled = recording || saving || opening || Boolean(booth.correcting) || !dubbed(booth.line);
   $("frame").className = recording ? "live" : "";
   if (phase === "idle") {
@@ -571,29 +653,74 @@ function setPhase(phase) {
   }
 }
 
+function askToRemove(asking) {
+  const mine = booth;
+  clearTimeout(mine.asking);
+  mine.asking = asking ? setTimeout(() => { if (booth === mine) askToRemove(false); }, ASK_MS) : null;
+  booth.remove.className = asking ? "danger" : "";
+  booth.remove.replaceChildren(...keyed(asking ? "Delete for good?" : booth.phase === "deleting" ? "Deleting…" : "✕ Delete take", "X"));
+}
+
+async function removeTake() {
+  if (booth.remove.hidden || booth.remove.disabled) return;
+  const now = performance.now();
+  const unread = now - booth.pressed < READ_MS;
+  booth.pressed = now;
+  if (!booth.asking) {
+    stop();
+    $("notice").hidden = true;
+    return askToRemove(true);
+  }
+  if (unread) return;
+  const mine = booth;
+  const { line, peaks } = mine;
+  const kept = takes;
+  kept.delete(line.number);
+  mine.peaks = [];
+  setPhase("deleting");
+  try {
+    await writeTake(line, { method: "DELETE" });
+    kept.delete(line.number);
+  } catch (error) {
+    kept.add(line.number);
+    mine.peaks = peaks;
+    if (booth.line === line && booth.phase === "idle") booth.peaks = peaks;
+    report(error);
+  }
+  mine.phase = "idle";
+  if (booth.phase === "idle") setPhase("idle");
+}
+
 function takeLength(line) {
   return line.end - line.start + TAIL_MS;
+}
+
+function setHearing(kind) {
+  booth.hearing = kind;
+  setPhase("idle");
 }
 
 function hearOriginal() {
   const { line, wave } = booth;
   if (booth.original.disabled) return;
+  if (booth.hearing === "original") return stop();
   start(Math.max(0, line.start - 200), (position) => {
     if (position >= line.end + 200 || player.hasEnded()) return stop();
     booth.lyric.draw(position);
     drawWave(wave, line, booth.peaks, position);
-  }, () => setPhase("idle"));
+  }, () => setHearing(null));
+  setHearing("original");
 }
 
-async function hearMine() {
+function hearMine() {
   const { line, wave } = booth;
   if (booth.mine.disabled) return;
-  await playDub({ from: Math.max(0, line.start - TAKE_LEAD_MS), to: line.end + TAIL_MS, cast: [line], solo: true }, (position) => {
+  if (booth.hearing === "mine") return stop();
+  playDub({ from: Math.max(0, line.start - TAKE_LEAD_MS), to: line.end + TAIL_MS, cast: [line], solo: true }, (position) => {
     booth.lyric.draw(position);
     drawWave(wave, line, booth.peaks, position);
-  }, () => {
-    setPhase("idle");
-  });
+  }, () => setHearing(null));
+  setHearing("mine");
 }
 
 async function toggleRecord() {
@@ -669,12 +796,19 @@ function cancelRecording(code) {
   notify(code);
 }
 
+function writeTake(line, options) {
+  const path = `/api/videos/${video.id}/takes/${line.number}`;
+  const written = takeSaved.then(() => api(path, options));
+  takeSaved = written.catch(() => {});
+  return written;
+}
+
 async function saveTake(line, samples, previous) {
   const mine = booth;
   const dub = { takes, buffers };
   setPhase("saving");
   try {
-    await api(`/api/videos/${video.id}/takes/${line.number}`, { method: "PUT", body: voice.encodeWav(samples) });
+    await writeTake(line, { method: "PUT", body: voice.encodeWav(samples) });
     dub.takes.add(line.number);
     const buffer = voice.audio.createBuffer(1, samples.length, voice.audio.sampleRate);
     buffer.copyToChannel(samples, 0);
@@ -717,7 +851,7 @@ function watchScreen(index) {
     speaker.textContent = line ? (dubbed(line) ? "You" : "Original") : "";
     speaker.className = line && dubbed(line) ? "speaker you" : "speaker";
   };
-  const label = () => { toggle.textContent = playing ? "❚❚ Pause" : "▶ Play"; };
+  const label = () => { toggle.replaceChildren(...keyed(playing ? "❚❚ Pause" : "▶ Play", "S", "Space")); };
   const play = async (position) => {
     stop();
     playing = true;
@@ -735,6 +869,9 @@ function watchScreen(index) {
     draw(target);
   };
   seek.onchange = () => play(at);
+  const other = scene
+    ? h("a", { class: "button gold", href: `#/${video.id}/watch` }, ...keyed("Whole video", "W"))
+    : h("a", { class: "button gold", href: `#/${video.id}/watch/${recordingLine().scene}` }, ...keyed(`Scene ${recordingLine().scene + 1} only`, "W"));
   const done = range.filter(dubbed).length;
   controls.replaceChildren(
     h("p", { class: "where" }, scene ? `Scene ${index + 1} of ${video.scenes.length}` : "Whole video", h("b", null, `${done} / ${range.length} lines in your voice`)),
@@ -743,16 +880,15 @@ function watchScreen(index) {
     h("div", { class: "row between" },
       toggle,
       time,
-      scene
-        ? h("a", { class: "button gold", href: `#/${video.id}/watch` }, "Whole video")
-        : h("a", { class: "button gold", href: `#/${video.id}/watch/${recordingLine().scene}` }, `Scene ${recordingLine().scene + 1} only`)));
-  keys = { " ": () => toggle.click() };
+      other));
+  keys = { ...tabKeys(), s: () => toggle.click(), " ": () => toggle.click(), w: () => other.click() };
   draw(from);
   label();
 }
 
-async function openVideo(id, here) {
-  if (video?.id === id) return;
+async function openVideo(id, here, onStage) {
+  if (onStage && video?.id === id && dubs.has(id)) return;
+  await Promise.all([placeSaved, takeSaved]);
   const loaded = await api(`/api/videos/${id}`);
   if (here !== visit) return;
   video = loaded;
@@ -761,18 +897,22 @@ async function openVideo(id, here) {
   lines.forEach((line, number) => { line.number = number; });
   if (!dubs.has(id)) dubs.set(id, { takes: new Set(), buffers: new Map() });
   ({ takes, buffers } = dubs.get(id));
+  takes.clear();
+  buffers.clear();
   video.takes.forEach((number) => takes.add(number));
   loadWave(loaded);
 }
 
 async function loadWave({ id, duration, wave: saved }) {
-  waveJob?.abort();
-  if (waves.get(id)) return;
+  if (waveJob && waveJob.id !== id) dropWaveJob();
+  if (waves.has(id)) return;
   const job = new AbortController();
-  waveJob = job;
+  waveJob = { id, control: job };
   waves.set(id, null);
   try {
-    waves.set(id, saved ? await savedWave(id) : await makeWave(id, duration, job.signal));
+    const wave = saved ? await savedWave(id) : await makeWave(id, duration, job.signal);
+    if (job.signal.aborted) return;
+    waves.set(id, wave);
   } catch (error) {
     if (job.signal.aborted) return;
     waves.set(id, false);
@@ -811,18 +951,26 @@ async function route() {
   visit += 1;
   const here = visit;
   cancelRecording("left");
-  keys = {};
   const [, id, page, index] = location.hash.split("/");
+  keys = id ? tabKeys() : {};
   const onStage = page === "record" || page === "watch";
+  const loading = (text) => h("p", { class: "where" }, text);
+  if (onStage) controls.replaceChildren(loading("Loading the player…"));
+  else if (!$("stage").hidden) screen.replaceChildren(loading("Loading…"));
+  $("stage").hidden = !onStage;
+  screen.hidden = onStage;
+  $("frame").className = "";
   try {
-    if (id) await openVideo(id, here);
+    if (id) await openVideo(id, here, onStage);
+  } catch (error) {
     if (here !== visit) return;
-    $("stage").hidden = !onStage;
-    screen.hidden = onStage;
-    $("frame").className = "";
+    report(error);
+    return location.replace("#/");
+  }
+  if (here !== visit) return;
+  try {
     if (!id) return await homeScreen(here);
     if (!onStage) return scenesScreen();
-    controls.replaceChildren(h("p", { class: "where" }, "Loading the player…"));
     await player.show(video);
     if (here !== visit) return;
     if (page === "record") await recordScreen(lines[index] ?? nextLine());
@@ -847,10 +995,18 @@ function keyName({ key, code }) {
 
 addEventListener("keydown", (event) => {
   const action = keys[keyName(event)];
-  const typing = event.target.matches("input, select, button, a") && (event.key === " " || event.target.matches("input"));
-  if (!action || typing || event.repeat || event.ctrlKey || event.metaKey || event.altKey) return;
+  const typing = event.target.matches("input[type='text']") || (event.key === " " && event.target.matches("button, a, select"));
+  if (!action || typing || event.ctrlKey || event.metaKey || event.altKey) return;
   event.preventDefault();
-  action();
+  if (!event.repeat) action();
 });
+addEventListener("click", ({ detail }) => {
+  if (detail && document.activeElement.matches("button, a")) document.activeElement.blur();
+});
+addEventListener("keydown", ({ key }) => { tabbing = key === "Tab"; });
+for (const other of ["keyup", "pointerdown"]) addEventListener(other, () => { tabbing = false; });
+addEventListener("blur", () => setTimeout(() => {
+  if (!tabbing && document.activeElement.matches("#frame iframe")) document.activeElement.blur();
+}));
 document.addEventListener("visibilitychange", () => { if (document.hidden) cancelRecording("hidden"); });
 route();

@@ -138,7 +138,7 @@ def summary(store, video_id):
     try:
         video = store.load_video(video_id)
     except CorruptVideo:
-        return {"id": video_id, "error": "data_corrupt"}
+        return {"id": video_id, "error": "data_corrupt", "takes": len(store.take_numbers(video_id))}
     return {
         "id": video_id,
         "title": video["title"],
@@ -211,8 +211,9 @@ class Handler(BaseHTTPRequestHandler):
             name, kind = PAGES[self.path]
             return self.send_body(200, kind, (STATIC / name).read_bytes())
         if self.path == "/api/videos":
-            waiting = list(unfinished(self.store, self.listener))
-            return self.send_json(200, waiting + [summary(self.store, i) for i in self.store.video_ids()])
+            with FILE_LOCK:
+                videos = [*unfinished(self.store, self.listener), *(summary(self.store, i) for i in self.store.video_ids())]
+            return self.send_json(200, videos)
         if self.path == "/api/listener":
             return self.send_json(200, {"installed": installed(), "room": shutil.disk_usage(self.store.root).free - SPARE_DISK})
         if match := MEDIA_PATH.fullmatch(self.path):
@@ -263,29 +264,31 @@ class Handler(BaseHTTPRequestHandler):
     def put(self):
         if match := WAVE_PATH.fullmatch(self.path):
             wave = self.read_body(WAVE_LIMIT)
-            if len(wave) != math.ceil(self.require_video(match[1])["duration"] / WAVE_STEP_MS):
-                raise Refused(400, "bad_request")
-            with audio_lock(match[1]):
+            with audio_lock(match[1]), EDIT_LOCK:
+                if len(wave) != math.ceil(self.require_video(match[1])["duration"] / WAVE_STEP_MS):
+                    raise Refused(400, "bad_request")
                 self.store.save_wave(match[1], wave)
             return self.send_json(200, {"wave": True})
         if match := LINE_PATH.fullmatch(self.path):
             return self.correct_line(match[1], int(match[2]))
         if match := PLACE_PATH.fullmatch(self.path):
             line = int(match[2])
-            if line >= count_lines(self.require_video(match[1])):
-                raise Refused(404, "not_found")
-            self.store.save_place(match[1], line)
+            with EDIT_LOCK:
+                if line >= count_lines(self.require_video(match[1])):
+                    raise Refused(404, "not_found")
+                self.store.save_place(match[1], line)
             return self.send_json(200, {"place": line})
         match = TAKE_PATH.fullmatch(self.path)
         if not match:
             raise Refused(404, "not_found")
         audio = self.read_body(TAKE_LIMIT)
         line = int(match[2])
-        if line >= count_lines(self.require_video(match[1])):
-            raise Refused(404, "not_found")
         if audio[:4] != b"RIFF" or audio[8:12] != b"WAVE":
             raise Refused(400, "wav_required")
-        self.store.save_take(match[1], line, audio)
+        with EDIT_LOCK:
+            if line >= count_lines(self.require_video(match[1])):
+                raise Refused(404, "not_found")
+            self.store.save_take(match[1], line, audio)
         self.send_json(200, {"line": line})
 
     def add_file(self):
@@ -338,9 +341,10 @@ class Handler(BaseHTTPRequestHandler):
     def correct_line(self, video_id, number):
         try:
             text = json.loads(self.read_body(LINK_LIMIT))["text"]
-        except (ValueError, KeyError, TypeError):
+            text.encode()
+        except (ValueError, KeyError, TypeError, AttributeError):
             raise Refused(400, "bad_request")
-        if not isinstance(text, str) or not text.strip() or len(text) > TEXT_LIMIT:
+        if not text.strip() or len(text) > TEXT_LIMIT:
             raise Refused(400, "bad_request")
         with EDIT_LOCK:
             video = self.require_video(video_id)
@@ -380,16 +384,25 @@ class Handler(BaseHTTPRequestHandler):
                 self.wfile.write(piece)
                 left -= len(piece)
 
-    def remove_failed(self, video_id):
-        with FILE_LOCK:
-            if video_id not in self.store.pending_ids() or video_id in self.listener.progress:
+    def delete_video(self, video_id):
+        with FILE_LOCK, EDIT_LOCK:
+            if video_id in self.listener.progress:
+                raise Refused(409, "still_listening")
+            if not self.store.has(video_id):
                 raise Refused(404, "not_found")
             self.store.drop_video(video_id)
         self.send_json(200, {"removed": video_id})
 
     def delete(self):
         if match := VIDEO_PATH.fullmatch(self.path):
-            return self.remove_failed(match[1])
+            return self.delete_video(match[1])
+        if match := TAKE_PATH.fullmatch(self.path):
+            line = int(match[2])
+            with EDIT_LOCK:
+                if line >= count_lines(self.require_video(match[1])):
+                    raise Refused(404, "not_found")
+                self.store.drop_take(match[1], line)
+            return self.send_json(200, {"removed": line})
         match = AUDIO_PATH.fullmatch(self.path)
         if not match:
             raise Refused(404, "not_found")

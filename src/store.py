@@ -18,7 +18,10 @@ class Store:
 
     def drop_unfinished(self):
         for file in self.root.glob(f"*{UNFINISHED}"):
-            file.unlink()
+            if file.is_dir():
+                shutil.rmtree(file)
+            else:
+                file.unlink()
 
     def unfinished_file(self):
         handle, name = tempfile.mkstemp(dir=self.root, suffix=UNFINISHED)
@@ -47,8 +50,13 @@ class Store:
     def save_pending(self, pending):
         write_atomically(self.root / pending["id"] / "pending.json", json.dumps(pending, ensure_ascii=False).encode())
 
+    def has(self, video_id):
+        return (self.root / video_id).is_dir()
+
     def drop_video(self, video_id):
-        shutil.rmtree(self.root / video_id)
+        leaving = tempfile.mkdtemp(dir=self.root, suffix=UNFINISHED)
+        os.replace(self.root / video_id, os.path.join(leaving, video_id))
+        shutil.rmtree(leaving)
 
     def drop_pending(self, video_id):
         (self.root / video_id / "pending.json").unlink(missing_ok=True)
@@ -58,11 +66,10 @@ class Store:
         return [f.parent.name for f in files]
 
     def load_video(self, video_id):
-        path = self.root / video_id / "video.json"
-        if not path.exists():
-            return None
         try:
-            return json.loads(path.read_text(encoding="utf-8"))
+            return json.loads((self.root / video_id / "video.json").read_text(encoding="utf-8"))
+        except FileNotFoundError:
+            return None
         except (OSError, ValueError) as error:
             raise CorruptVideo(video_id) from error
 
@@ -104,6 +111,9 @@ class Store:
 
     def save_take(self, video_id, line, audio):
         write_atomically(self.take_path(video_id, line), audio)
+
+    def drop_take(self, video_id, line):
+        self.take_path(video_id, line).unlink(missing_ok=True)
 
 
 def write_atomically(path, content):
