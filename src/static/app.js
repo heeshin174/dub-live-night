@@ -19,6 +19,7 @@ const STALL_MS = 250;
 const QUIET_LEVEL = 25;
 const LISTEN_CHECK_MS = 2000;
 const ASK_MS = 5000;
+const READ_MS = 600;
 const MESSAGES = {
   bad_link: "That is not a video link.",
   video_unavailable: "YouTube does not offer this video. It may be private, removed or age-restricted.",
@@ -590,7 +591,7 @@ async function recordScreen(line) {
   booth.original = h("button", { type: "button", onclick: hearOriginal });
   booth.record = h("button", { type: "button", class: "record", onclick: toggleRecord });
   booth.mine = h("button", { type: "button", onclick: hearMine });
-  booth.remove = h("button", { type: "button", onkeydown: (event) => { if (event.repeat) event.preventDefault(); }, onclick: ({ detail }) => { if (detail < 2) removeTake(); } });
+  booth.remove = h("button", { type: "button", onkeydown: (event) => { if (event.repeat) event.preventDefault(); }, onclick: removeTake });
   const number = scene.lines.indexOf(line);
   const busy = () => booth.phase === "saving" || booth.phase === "deleting";
   const move = (step) => {
@@ -662,10 +663,15 @@ function askToRemove(asking) {
 
 async function removeTake() {
   if (booth.remove.hidden || booth.remove.disabled) return;
+  const now = performance.now();
+  const unread = now - booth.pressed < READ_MS;
+  booth.pressed = now;
   if (!booth.asking) {
     stop();
+    $("notice").hidden = true;
     return askToRemove(true);
   }
+  if (unread) return;
   const mine = booth;
   const { line, peaks } = mine;
   const kept = takes;
@@ -673,12 +679,12 @@ async function removeTake() {
   mine.peaks = [];
   setPhase("deleting");
   try {
-    const removed = api(`/api/videos/${video.id}/takes/${line.number}`, { method: "DELETE" });
-    takeSaved = removed.catch(() => {});
-    await removed;
+    await writeTake(line, { method: "DELETE" });
+    kept.delete(line.number);
   } catch (error) {
     kept.add(line.number);
     mine.peaks = peaks;
+    if (booth.line === line && booth.phase === "idle") booth.peaks = peaks;
     report(error);
   }
   mine.phase = "idle";
@@ -790,14 +796,19 @@ function cancelRecording(code) {
   notify(code);
 }
 
+function writeTake(line, options) {
+  const path = `/api/videos/${video.id}/takes/${line.number}`;
+  const written = takeSaved.then(() => api(path, options));
+  takeSaved = written.catch(() => {});
+  return written;
+}
+
 async function saveTake(line, samples, previous) {
   const mine = booth;
   const dub = { takes, buffers };
   setPhase("saving");
   try {
-    const saved = api(`/api/videos/${video.id}/takes/${line.number}`, { method: "PUT", body: voice.encodeWav(samples) });
-    takeSaved = saved.catch(() => {});
-    await saved;
+    await writeTake(line, { method: "PUT", body: voice.encodeWav(samples) });
     dub.takes.add(line.number);
     const buffer = voice.audio.createBuffer(1, samples.length, voice.audio.sampleRate);
     buffer.copyToChannel(samples, 0);
