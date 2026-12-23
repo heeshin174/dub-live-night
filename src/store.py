@@ -112,6 +112,9 @@ class Store:
     def save_take(self, video_id, line, audio):
         write_atomically(self.take_path(video_id, line), audio)
 
+    def drop_take(self, video_id, line):
+        self.take_path(video_id, line).unlink(missing_ok=True)
+
 
 def write_atomically(path, content):
     handle, temporary = tempfile.mkstemp(dir=path.parent, suffix=".tmp")

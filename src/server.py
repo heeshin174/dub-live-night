@@ -396,6 +396,13 @@ class Handler(BaseHTTPRequestHandler):
     def delete(self):
         if match := VIDEO_PATH.fullmatch(self.path):
             return self.delete_video(match[1])
+        if match := TAKE_PATH.fullmatch(self.path):
+            line = int(match[2])
+            with EDIT_LOCK:
+                if line >= count_lines(self.require_video(match[1])):
+                    raise Refused(404, "not_found")
+                self.store.drop_take(match[1], line)
+            return self.send_json(200, {"removed": line})
         match = AUDIO_PATH.fullmatch(self.path)
         if not match:
             raise Refused(404, "not_found")

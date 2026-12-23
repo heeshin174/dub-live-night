@@ -44,6 +44,18 @@ class ServerTest(unittest.TestCase):
         self.assertNotIn(b" 200 ", self.put(TAKE[:500], len(TAKE)))
         self.assertEqual(self.store.take_path(VIDEO, 0).read_bytes(), TAKE)
 
+    def test_delete_take_removes_only_that_take(self):
+        self.store.save_video({"id": VIDEO, "title": "t", "duration": 2000, "scenes": [{"title": "", "lines": [{"start": 0, "end": 1000}, {"start": 1000, "end": 2000}]}]})
+        for line in (0, 1):
+            self.store.save_take(VIDEO, line, TAKE)
+        for _ in range(2):
+            self.assertIn(b" 200 ", self.send(f"DELETE /api/videos/{VIDEO}/takes/0 HTTP/1.1\r\nHost: localhost"))
+            self.assertEqual(self.store.take_numbers(VIDEO), [1])
+        for path in (f"{VIDEO}/takes/2", "bbbbbbbbbbb/takes/0", f"{VIDEO}/takes/-1", f"{VIDEO}/takes/..%2f1"):
+            self.assertIn(b" 404 ", self.send(f"DELETE /api/videos/{path} HTTP/1.1\r\nHost: localhost"))
+        self.assertIn(b" 403 ", self.send(f"DELETE /api/videos/{VIDEO}/takes/1 HTTP/1.1\r\nHost: evil.example"))
+        self.assertEqual(self.store.take_numbers(VIDEO), [1])
+
     def test_delete_waits_for_a_take_being_saved(self):
         self.server.RequestHandlerClass.listener = SimpleNamespace(progress={})
         save = self.store.save_take
