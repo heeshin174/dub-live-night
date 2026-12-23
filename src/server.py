@@ -341,9 +341,10 @@ class Handler(BaseHTTPRequestHandler):
     def correct_line(self, video_id, number):
         try:
             text = json.loads(self.read_body(LINK_LIMIT))["text"]
-        except (ValueError, KeyError, TypeError):
+            text.encode()
+        except (ValueError, KeyError, TypeError, AttributeError):
             raise Refused(400, "bad_request")
-        if not isinstance(text, str) or not text.strip() or len(text) > TEXT_LIMIT:
+        if not text.strip() or len(text) > TEXT_LIMIT:
             raise Refused(400, "bad_request")
         with EDIT_LOCK:
             video = self.require_video(video_id)
