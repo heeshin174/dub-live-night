@@ -18,6 +18,7 @@ const PREFETCH_MS = 20000;
 const STALL_MS = 250;
 const QUIET_LEVEL = 25;
 const LISTEN_CHECK_MS = 2000;
+const DOUBLE_PRESS_MS = 400;
 const MESSAGES = {
   bad_link: "That is not a video link.",
   video_unavailable: "YouTube does not offer this video. It may be private, removed or age-restricted.",
@@ -474,7 +475,7 @@ function correctLine(line) {
   if (!["idle", "hearing"].includes(booth.phase) || booth.correcting) return;
   stop();
   const usual = keys;
-  keys = { o: hearOriginal };
+  keys = { r: toggleRecord, o: hearOriginal };
   booth.correcting = true;
   setPhase("idle");
   const here = visit;
@@ -513,7 +514,7 @@ async function recordScreen(line) {
   placeSaved = placeSaved.then(() => api(place, { method: "PUT" })).catch(report);
   header("record");
   const scene = video.scenes[line.scene];
-  booth = { line, scene, phase: "idle", peaks: [], hearing: null, paused: null };
+  booth = { line, scene, phase: "idle", peaks: [], hearing: null, paused: null, heardAt: -Infinity };
   booth.lyric = lyric(line);
   booth.wave = h("canvas", { class: "wave", "aria-hidden": "true" });
   booth.original = h("button", { type: "button", onclick: hearOriginal });
@@ -556,6 +557,7 @@ async function recordScreen(line) {
 }
 
 function setPhase(phase) {
+  if (booth.phase === "hearing") booth.heardAt = performance.now();
   booth.phase = phase;
   const recording = phase === "recording";
   const saving = phase === "saving";
@@ -619,7 +621,7 @@ async function hearMine() {
 async function toggleRecord() {
   if (booth.phase === "recording") return booth.finish();
   if (booth.phase === "hearing") return pauseHearing();
-  if (booth.record.disabled) return;
+  if (booth.record.disabled || performance.now() - booth.heardAt < DOUBLE_PRESS_MS) return;
   const here = visit;
   booth.paused = null;
   stop();
