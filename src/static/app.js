@@ -280,7 +280,7 @@ function fileButton(added) {
 }
 
 async function homeScreen(here) {
-  const videos = await api("/api/videos");
+  const videos = await api("/api/videos").catch(report);
   if (here !== visit) return;
   header(null);
   const link = h("input", { type: "text", name: "link", placeholder: "Paste a YouTube or X link", "aria-label": "Video link", autocomplete: "off", required: true });
@@ -339,7 +339,8 @@ async function homeScreen(here) {
     clearTimeout(timer);
     timer = setTimeout(refresh, LISTEN_CHECK_MS);
   };
-  list(videos);
+  list(videos ?? []);
+  if (!videos) refresh();
   screen.replaceChildren(
     h("div", { class: "hero" }, h("h1", null, "Take the ", h("b", null, "mic")), form, fileButton(refresh)),
     heading,
@@ -365,6 +366,7 @@ function videoCard(item, refresh) {
     cross.disabled = true;
     let current;
     try {
+      await takeSaved;
       current = (await api("/api/videos")).find(({ id }) => id === item.id);
       if (!current) throw new Error("not_found");
     } catch (error) {
@@ -397,8 +399,14 @@ function videoCard(item, refresh) {
 
 function forget(id) {
   dubs.delete(id);
+  if (waveJob?.id === id) dropWaveJob();
   waves.delete(id);
-  if (video?.id === id) waveJob?.abort();
+}
+
+function dropWaveJob() {
+  waveJob.control.abort();
+  if (waves.get(waveJob.id) === null) waves.delete(waveJob.id);
+  waveJob = null;
 }
 
 function cardFace(item) {
@@ -809,21 +817,17 @@ async function openVideo(id, here, onStage) {
   lines.forEach((line, number) => { line.number = number; });
   if (!dubs.has(id)) dubs.set(id, { takes: new Set(), buffers: new Map() });
   ({ takes, buffers } = dubs.get(id));
-  for (const number of takes) {
-    if (video.takes.includes(number)) continue;
-    takes.delete(number);
-    buffers.delete(number);
-  }
+  takes.clear();
+  buffers.clear();
   video.takes.forEach((number) => takes.add(number));
   loadWave(loaded);
 }
 
 async function loadWave({ id, duration, wave: saved }) {
+  if (waveJob && waveJob.id !== id) dropWaveJob();
   if (waves.has(id)) return;
-  waveJob?.abort();
-  for (const [other, wave] of waves) if (wave === null) waves.delete(other);
   const job = new AbortController();
-  waveJob = job;
+  waveJob = { id, control: job };
   waves.set(id, null);
   try {
     const wave = saved ? await savedWave(id) : await makeWave(id, duration, job.signal);
@@ -870,15 +874,23 @@ async function route() {
   keys = {};
   const [, id, page, index] = location.hash.split("/");
   const onStage = page === "record" || page === "watch";
+  const loading = (text) => h("p", { class: "where" }, text);
+  if (onStage) controls.replaceChildren(loading("Loading the player…"));
+  else if (!$("stage").hidden) screen.replaceChildren(loading("Loading…"));
+  $("stage").hidden = !onStage;
+  screen.hidden = onStage;
+  $("frame").className = "";
   try {
     if (id) await openVideo(id, here, onStage);
+  } catch (error) {
     if (here !== visit) return;
-    $("stage").hidden = !onStage;
-    screen.hidden = onStage;
-    $("frame").className = "";
+    report(error);
+    return location.replace("#/");
+  }
+  if (here !== visit) return;
+  try {
     if (!id) return await homeScreen(here);
     if (!onStage) return scenesScreen();
-    controls.replaceChildren(h("p", { class: "where" }, "Loading the player…"));
     await player.show(video);
     if (here !== visit) return;
     if (page === "record") await recordScreen(lines[index] ?? nextLine());
