@@ -18,6 +18,8 @@ const PREFETCH_MS = 20000;
 const STALL_MS = 250;
 const QUIET_LEVEL = 25;
 const LISTEN_CHECK_MS = 2000;
+const ASK_MS = 5000;
+const READ_MS = 600;
 const MESSAGES = {
   bad_link: "That is not a video link.",
   video_unavailable: "YouTube does not offer this video. It may be private, removed or age-restricted.",
@@ -589,13 +591,15 @@ async function recordScreen(line) {
   booth.original = h("button", { type: "button", onclick: hearOriginal });
   booth.record = h("button", { type: "button", class: "record", onclick: toggleRecord });
   booth.mine = h("button", { type: "button", onclick: hearMine });
+  booth.remove = h("button", { type: "button", onkeydown: (event) => { if (event.repeat) event.preventDefault(); }, onclick: removeTake });
   const number = scene.lines.indexOf(line);
+  const busy = () => booth.phase === "saving" || booth.phase === "deleting";
   const move = (step) => {
     const target = lines[line.number + step];
-    if (target && booth.phase !== "saving") location.hash = `#/${video.id}/record/${target.number}`;
+    if (target && !busy()) location.hash = `#/${video.id}/record/${target.number}`;
   };
   const last = number === scene.lines.length - 1;
-  const finish = () => { if (booth.phase !== "saving") location.hash = `#/${video.id}/watch/${line.scene}`; };
+  const finish = () => { if (!busy()) location.hash = `#/${video.id}/watch/${line.scene}`; };
   controls.replaceChildren(
     h("p", { class: "where" }, `Scene ${line.scene + 1} of ${video.scenes.length}`,
       h("button", { type: "button", class: "correct", onclick: () => correctLine(line) }, "Correct the text"),
@@ -603,8 +607,9 @@ async function recordScreen(line) {
     booth.lyric.el,
     booth.wave,
     h("div", { class: "row center" }, booth.original, booth.record, booth.mine),
-    h("div", { class: "row between" },
+    h("div", { class: "row between turn" },
       h("button", { type: "button", disabled: line.number === 0, onclick: () => move(-1) }, ...keyed("← Back", "A")),
+      booth.remove,
       last
         ? h("button", { type: "button", class: "gold", onclick: finish }, ...keyed("✓ Finish scene", "D"))
         : h("button", { type: "button", onclick: () => move(1) }, ...keyed("Next →", "D"))),
@@ -615,12 +620,12 @@ async function recordScreen(line) {
     }))));
   const back = () => move(-1);
   const next = last ? finish : () => move(1);
-  keys = { ...tabKeys(), a: back, s: hearOriginal, " ": hearOriginal, d: next, f: hearMine, r: toggleRecord, o: hearOriginal, ArrowLeft: back, ArrowRight: next };
+  keys = { ...tabKeys(), a: back, s: hearOriginal, " ": hearOriginal, d: next, f: hearMine, r: toggleRecord, x: removeTake, o: hearOriginal, ArrowLeft: back, ArrowRight: next };
   setPhase("idle");
   if (dubbed(line)) {
     const here = visit;
     const buffer = await loadBuffer(line);
-    if (here !== visit || booth.phase === "recording") return;
+    if (here !== visit || booth.phase === "recording" || !dubbed(line)) return;
     booth.peaks = peaksOf(buffer.getChannelData(0), 120);
     drawWave(booth.wave, line, booth.peaks, null);
   }
@@ -634,14 +639,56 @@ function setPhase(phase) {
   booth.original.replaceChildren(...keyed(booth.hearing === "original" ? "■ Stop" : "▶ Original", "S", "Space"));
   booth.mine.replaceChildren(...keyed(booth.hearing === "mine" ? "■ Stop" : "▶ My take", "F"));
   const opening = phase === "opening";
-  booth.record.disabled = saving || opening || Boolean(booth.correcting);
-  booth.original.disabled = recording || saving || opening;
+  const deleting = phase === "deleting";
+  askToRemove(false);
+  booth.remove.hidden = !deleting && !dubbed(booth.line);
+  booth.remove.disabled = phase !== "idle" || Boolean(booth.correcting);
+  booth.record.disabled = saving || deleting || opening || Boolean(booth.correcting);
+  booth.original.disabled = recording || saving || deleting || opening;
   booth.mine.disabled = recording || saving || opening || Boolean(booth.correcting) || !dubbed(booth.line);
   $("frame").className = recording ? "live" : "";
   if (phase === "idle") {
     booth.lyric.draw(0);
     drawWave(booth.wave, booth.line, booth.peaks, null);
   }
+}
+
+function askToRemove(asking) {
+  const mine = booth;
+  clearTimeout(mine.asking);
+  mine.asking = asking ? setTimeout(() => { if (booth === mine) askToRemove(false); }, ASK_MS) : null;
+  booth.remove.className = asking ? "danger" : "";
+  booth.remove.replaceChildren(...keyed(asking ? "Delete for good?" : booth.phase === "deleting" ? "Deleting…" : "✕ Delete take", "X"));
+}
+
+async function removeTake() {
+  if (booth.remove.hidden || booth.remove.disabled) return;
+  const now = performance.now();
+  const unread = now - booth.pressed < READ_MS;
+  booth.pressed = now;
+  if (!booth.asking) {
+    stop();
+    $("notice").hidden = true;
+    return askToRemove(true);
+  }
+  if (unread) return;
+  const mine = booth;
+  const { line, peaks } = mine;
+  const kept = takes;
+  kept.delete(line.number);
+  mine.peaks = [];
+  setPhase("deleting");
+  try {
+    await writeTake(line, { method: "DELETE" });
+    kept.delete(line.number);
+  } catch (error) {
+    kept.add(line.number);
+    mine.peaks = peaks;
+    if (booth.line === line && booth.phase === "idle") booth.peaks = peaks;
+    report(error);
+  }
+  mine.phase = "idle";
+  if (booth.phase === "idle") setPhase("idle");
 }
 
 function takeLength(line) {
@@ -749,14 +796,19 @@ function cancelRecording(code) {
   notify(code);
 }
 
+function writeTake(line, options) {
+  const path = `/api/videos/${video.id}/takes/${line.number}`;
+  const written = takeSaved.then(() => api(path, options));
+  takeSaved = written.catch(() => {});
+  return written;
+}
+
 async function saveTake(line, samples, previous) {
   const mine = booth;
   const dub = { takes, buffers };
   setPhase("saving");
   try {
-    const saved = api(`/api/videos/${video.id}/takes/${line.number}`, { method: "PUT", body: voice.encodeWav(samples) });
-    takeSaved = saved.catch(() => {});
-    await saved;
+    await writeTake(line, { method: "PUT", body: voice.encodeWav(samples) });
     dub.takes.add(line.number);
     const buffer = voice.audio.createBuffer(1, samples.length, voice.audio.sampleRate);
     buffer.copyToChannel(samples, 0);

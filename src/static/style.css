@@ -125,11 +125,13 @@ input[type="range"] { width: 100%; margin: 0; height: 24px; background: none; ap
 input[type="range"]::-webkit-slider-runnable-track { height: 8px; background: linear-gradient(90deg, var(--pink) var(--fill, 0%), var(--raised) var(--fill, 0%)); }
 input[type="range"]::-moz-range-track { height: 8px; background: linear-gradient(90deg, var(--pink) var(--fill, 0%), var(--raised) var(--fill, 0%)); }
 input[type="range"]::-webkit-slider-thumb { appearance: none; width: 18px; height: 18px; margin-top: -5px; background: var(--text); border-radius: 50%; }
-#notice { position: fixed; left: 50%; bottom: calc(20px + env(safe-area-inset-bottom)); transform: translateX(-50%); width: max-content; max-width: calc(100vw - 32px); padding: 12px 20px; background: var(--gold); color: #2a1b00; border-radius: 6px; z-index: 5; }
+#notice { position: fixed; left: 50%; bottom: calc(20px + env(safe-area-inset-bottom)); transform: translateX(-50%); width: max-content; max-width: calc(100vw - 32px); padding: 12px 20px; background: var(--gold); color: #2a1b00; border-radius: 6px; z-index: 5; pointer-events: none; }
 @media (max-width: 600px) {
   .title { order: 3; flex-basis: 100%; }
   .step { padding: 8px 8px; font-size: 11px; }
   kbd, .slot[data-key]:has(a.card)::before { display: none; }
   .center button { flex: 1 1 0; min-width: 0; white-space: normal; padding: 8px 4px; font-size: 13px; }
+  .turn { flex-wrap: nowrap; }
+  .turn button { min-width: 0; padding: 8px; font-size: 13px; }
   .import button { flex: 1 1 100%; }
 }
