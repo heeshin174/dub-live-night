@@ -7,12 +7,16 @@ const GUESS_MS = 350;
 const CORRECTION_MS = 400;
 const LATE_REPORT_MS = 1000;
 const STARTED_STATES = [1, 2, 3];
+const CUED_STATE = 5;
+const CUE_LIMIT_MS = 12000;
 
 let player = null;
 let youtube = null;
 let wanted = null;
-let loading = null;
+let api = null;
 let cued = null;
+let lastCue = Promise.resolve();
+let cueAnswered = () => {};
 let anchor = { report: null, wall: 0 };
 let shown = 0;
 let seek = null;
@@ -38,19 +42,23 @@ function hideCaptions() {
 }
 
 function createPlayer(videoId) {
-  return new Promise((resolve) => {
-    youtube = new YT.Player("player", {
-      videoId,
-      width: "100%",
-      height: "100%",
-      playerVars: { controls: 0, disablekb: 1, playsinline: 1, rel: 0, iv_load_policy: 3, fs: 0 },
-      events: {
-        onReady: resolve,
-        onApiChange: hideCaptions,
-        onStateChange: hideCaptions,
-        onError: ({ data }) => listener.error(PLAYER_ERRORS[data] ?? "player_failed"),
+  youtube = new YT.Player("player", {
+    videoId,
+    width: "100%",
+    height: "100%",
+    playerVars: { controls: 0, disablekb: 1, playsinline: 1, rel: 0, iv_load_policy: 3, fs: 0 },
+    events: {
+      onReady: ({ target }) => { if (target.getPlayerState() === CUED_STATE) cueAnswered(); },
+      onApiChange: hideCaptions,
+      onStateChange({ data }) {
+        hideCaptions();
+        if (data === CUED_STATE) cueAnswered();
       },
-    });
+      onError({ data }) {
+        cueAnswered();
+        if (cued === wanted) listener.error(PLAYER_ERRORS[data] ?? "player_failed");
+      },
+    },
   });
 }
 
@@ -75,16 +83,42 @@ function showOwn(id) {
 }
 
 export function warmUp({ id, source }) {
+  wanted = id;
   if (source !== "file") loadYouTube(id).catch(() => {});
 }
 
 function loadYouTube(videoId) {
-  if (!loading) {
-    cued = videoId;
-    loading = loadApi().then(() => createPlayer(videoId));
-    loading.catch(() => { loading = null; });
+  lastCue = cueAfter(lastCue, videoId);
+  return lastCue;
+}
+
+async function cueAfter(earlier, videoId) {
+  await earlier.catch(() => {});
+  if (!api) {
+    api = loadApi();
+    api.catch(() => { api = null; });
   }
-  return loading;
+  await api;
+  if (wanted === videoId && cued !== videoId) await cue(videoId);
+}
+
+function cue(videoId) {
+  cued = videoId;
+  return new Promise((resolve, reject) => {
+    if (!youtube) {
+      cueAnswered = resolve;
+      return createPlayer(videoId);
+    }
+    const timer = setTimeout(() => {
+      cued = null;
+      reject(new Error("youtube_unreachable"));
+    }, CUE_LIMIT_MS);
+    cueAnswered = () => {
+      clearTimeout(timer);
+      resolve();
+    };
+    youtube.cueVideoById(videoId);
+  });
 }
 
 async function showYouTube(videoId) {
@@ -93,10 +127,6 @@ async function showYouTube(videoId) {
   if (wanted !== videoId) return;
   if (player !== youtube) seek = null;
   player = youtube;
-  if (cued !== videoId) {
-    cued = videoId;
-    player.cueVideoById(videoId);
-  }
 }
 
 function lastReport() {
