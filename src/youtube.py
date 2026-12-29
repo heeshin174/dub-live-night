@@ -17,6 +17,7 @@ NO_CONNECTION = re.compile(r"^ERROR: (?:.*caused by (?:(?:TransportError|ProxyEr
 FETCH_TIMEOUT_S = 120
 AUDIO_TIMEOUT_S = 600
 AUDIO_LIMIT = "300M"
+ORIGINAL_VOICE = 10
 LOW_PRIORITY = ["nice", "-n", "19"] if os.name == "posix" else []
 
 
@@ -78,25 +79,35 @@ def fetch_audio(video_id):
         return file.read_bytes()
 
 
+def base(language):
+    return language.split("-")[0]
+
+
+def original_language(info, spoken):
+    voices = [f for f in info.get("formats") or [] if f.get("language")]
+    marked = [f["language"] for f in voices if (f.get("language_preference") or 0) >= ORIGINAL_VOICE]
+    if marked:
+        return marked[0]
+    if len({base(f["language"]) for f in voices}) > 1:
+        return None
+    return info.get("language") or (next(iter(spoken)) if len(spoken) == 1 else None)
+
+
 def pick_track(info, language):
     manual = {k: v for k, v in (info.get("subtitles") or {}).items() if k != "live_chat"}
-    spoken = {k: v for k, v in (info.get("automatic_captions") or {}).items() if k.endswith("-orig")}
-    if language:
-        if language not in manual:
-            raise ImportRefused("choose_language", sorted(manual))
-        return manual[language]
-    if info.get("language"):
-        base = info["language"].split("-")[0]
-        matches = [k for k in manual if k == info["language"]] or [k for k in manual if k.split("-")[0] == base]
-        if matches:
-            return manual[matches[0]]
-    if spoken:
-        return next(iter(spoken.values()))
-    if not manual:
+    spoken = {k.removesuffix("-orig"): v for k, v in (info.get("automatic_captions") or {}).items() if k.endswith("-orig")}
+    choices = {**spoken, **manual}
+    if not choices:
         raise ImportRefused("no_captions")
-    if len(manual) > 1:
-        raise ImportRefused("choose_language", sorted(manual))
-    return next(iter(manual.values()))
+    if language in choices:
+        return choices[language]
+    original = None if language else original_language(info, spoken)
+    if original:
+        for tracks in (manual, spoken):
+            matches = [k for k in tracks if k == original] or [k for k in tracks if base(k) == base(original)]
+            if matches:
+                return tracks[matches[0]]
+    raise ImportRefused("choose_language", sorted(choices))
 
 
 def fetch_track(formats):
