@@ -89,6 +89,7 @@ a.card:hover { background: #1d2468; }
 #stage { max-width: 760px; margin: 0 auto; }
 #frame { aspect-ratio: 16 / 9; background: #000; border: 3px solid var(--edge); border-radius: 10px; overflow: hidden; }
 #frame.live { border-color: var(--red); box-shadow: 0 0 28px rgba(255, 46, 85, .65); }
+#youtube { height: 100%; }
 #frame iframe, #frame video { display: block; width: 100%; height: 100%; border: 0; }
 #controls { display: grid; grid-template-columns: minmax(0, 1fr); gap: 12px; margin-top: 12px; }
 .where { display: flex; justify-content: space-between; align-items: center; font-size: 13px; color: var(--dim); }

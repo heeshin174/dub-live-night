@@ -20,13 +20,15 @@ const QUIET_LEVEL = 25;
 const LISTEN_CHECK_MS = 2000;
 const ASK_MS = 5000;
 const READ_MS = 600;
+const TRACK_ID = /-[\w-]{11}$/;
+const TAB_KEYS = ["`", "1", "2", "3"];
 const MESSAGES = {
   bad_link: "That is not a video link.",
   video_unavailable: "YouTube does not offer this video. It may be private, removed or age-restricted.",
   embed_blocked: "The owner does not allow this video to play outside YouTube. Try another one.",
   live_video: "Live videos have no finished captions. Try again after the stream is processed.",
   no_captions: "This video has no captions, so it cannot be split into lines.",
-  choose_language: "Choose the language spoken in the video.",
+  choose_language: "Choose the language spoken in the video. If it is not in the list, this video has no captions in it.",
   youtube_unreachable: "Could not reach YouTube. Check the connection and try again.",
   yt_dlp_missing: "yt-dlp is not installed on the server.",
   link_unavailable: "No video could be read from this link. The post may have no video, be private or need a login, or the site may not be supported.",
@@ -73,6 +75,7 @@ const dubs = new Map();
 let activity = null;
 let booth = null;
 const waves = new Map();
+const thumbs = new Map();
 let waveJob = null;
 let keys = {};
 let noticeTimer = 0;
@@ -160,7 +163,7 @@ async function loadBuffer(line) {
     const pending = reach(`/api/videos/${video.id}/takes/${line.number}`).then((response) => {
       if (!response.ok) throw new Error("take_missing");
       return response.arrayBuffer();
-    }).then((data) => voice.audio.decodeAudioData(data).catch(() => { throw new Error("take_missing"); }));
+    }).then((data) => voice.audio().decodeAudioData(data).catch(() => { throw new Error("take_missing"); }));
     store.set(line.number, pending);
     pending.then((buffer) => { if (store.get(line.number) === pending) store.set(line.number, buffer); }).catch((error) => {
       store.delete(line.number);
@@ -182,7 +185,7 @@ async function playDub({ from, to, cast, solo }, onFrame, onEnd) {
   stop();
   const opening = { end: onEnd };
   activity = opening;
-  await voice.audio.resume();
+  await voice.audio().resume();
   if (activity === opening) {
     prefetch(from, cast);
     await Promise.allSettled(cast.filter((l) => dubbed(l) && l.end > from && l.start < from + PREFETCH_MS).map(loadBuffer));
@@ -233,14 +236,15 @@ function tabs(step, scene) {
   return [
     h("span", { class: "title" }, video.title),
     h("nav", null,
-      tab("scenes", ["Scenes", "1"], `#/${video.id}`),
-      tab("record", ["Record", "2"], `#/${video.id}/record/${recordingLine().number}`),
-      tab("watch", ["Watch", "3"], watch, () => { if (location.hash === watch) route(); })),
+      tab("home", ["Home", TAB_KEYS[0]], "#/"),
+      tab("scenes", ["Scenes", TAB_KEYS[1]], `#/${video.id}`),
+      tab("record", ["Record", TAB_KEYS[2]], `#/${video.id}/record/${recordingLine().number}`),
+      tab("watch", ["Watch", TAB_KEYS[3]], watch, () => { if (location.hash === watch) route(); })),
   ];
 }
 
 function tabKeys() {
-  return Object.fromEntries([...document.querySelectorAll(".step")].map((tab, i) => [i + 1, () => tab.click()]));
+  return Object.fromEntries([...document.querySelectorAll(".step")].map((tab, i) => [TAB_KEYS[i], () => tab.click()]));
 }
 
 function nextLine() {
@@ -298,14 +302,20 @@ async function homeScreen(here) {
   const language = h("select", { name: "language", "aria-label": "Language spoken in the video", hidden: true });
   const submit = h("button", { class: "gold", type: "submit" }, "Make scenes");
   const form = h("form", { class: "import" }, link, language, submit);
-  link.oninput = () => { language.hidden = true; };
+  const askLanguage = (codes) => {
+    language.replaceChildren(h("option", { value: "", disabled: true, selected: true }, "Choose the language"), ...codes.map((code) => h("option", { value: code }, languageName(code))));
+    language.hidden = !codes.length;
+    language.required = !language.hidden;
+  };
+  link.oninput = () => askLanguage([]);
   form.onsubmit = async (event) => {
     event.preventDefault();
     if (submit.disabled) return;
     submit.disabled = true;
     submit.textContent = "Reading the link…";
+    const sent = link.value;
     try {
-      const body = JSON.stringify({ link: link.value, language: language.hidden ? null : language.value });
+      const body = JSON.stringify({ link: sent, language: language.hidden ? null : language.value });
       const { id, ready } = await api("/api/videos", { method: "POST", headers: { "Content-Type": "application/json" }, body });
       if (here !== visit) return;
       if (ready) location.hash = `#/${id}`;
@@ -315,8 +325,8 @@ async function homeScreen(here) {
       }
     } catch (error) {
       if (error.message === "choose_language") {
-        language.replaceChildren(...error.body.languages.map((code) => h("option", { value: code }, languageName(code))));
-        language.hidden = false;
+        if (link.value !== sent) return;
+        askLanguage(error.body.languages);
       }
       report(error);
     } finally {
@@ -366,7 +376,8 @@ async function homeScreen(here) {
     h("p", { class: "storage" }, "Your takes are saved on the computer that runs this app."));
 }
 
-function languageName(code) {
+function languageName(track) {
+  const code = track.replace(TRACK_ID, "");
   try {
     return new Intl.DisplayNames(["en"], { type: "language" }).of(code);
   } catch {
@@ -419,12 +430,20 @@ function forget(id) {
   dubs.delete(id);
   if (waveJob?.id === id) dropWaveJob();
   waves.delete(id);
+  thumbs.delete(id);
 }
 
 function dropWaveJob() {
   waveJob.control.abort();
   if (waves.get(waveJob.id) === null) waves.delete(waveJob.id);
   waveJob = null;
+}
+
+function fileThumb(id) {
+  if (!thumbs.has(id) || thumbs.get(id).error) {
+    thumbs.set(id, h("video", { src: `/media/${id}#t=1`, preload: "metadata", muted: true, "aria-hidden": "true" }));
+  }
+  return thumbs.get(id);
 }
 
 function cardFace(item) {
@@ -436,7 +455,7 @@ function cardFace(item) {
   }
   return h("a", { class: "card", href: `#/${item.id}` },
     item.source === "file"
-      ? h("video", { src: `/media/${item.id}#t=1`, preload: "metadata", muted: true, "aria-hidden": "true" })
+      ? fileThumb(item.id)
       : h("img", { src: `https://i.ytimg.com/vi/${item.id}/mqdefault.jpg`, alt: "", loading: "lazy" }),
     h("h3", null, item.title),
     h("p", null, `${clock(item.duration)} · ${item.scenes} scenes · ${item.takes}/${item.lines} lines`),
@@ -490,7 +509,7 @@ function peaksOf(samples, count) {
   return Array.from({ length: count }, (_, i) => {
     let peak = 0;
     for (let j = i * size; j < (i + 1) * size; j += 1) peak = Math.max(peak, Math.abs(samples[j] ?? 0));
-    return { at: (i * size * 1000) / voice.audio.sampleRate, peak };
+    return { at: (i * size * 1000) / voice.audio().sampleRate, peak };
   });
 }
 
@@ -751,7 +770,7 @@ function recordLine() {
       notify("too_early");
       return stop();
     }
-    const ended = voice.audio.currentTime;
+    const ended = voice.audio().currentTime;
     if (Math.abs((ended - started) * 1000 - reached) > STALL_MS) {
       notify("stalled");
       return stop();
@@ -770,7 +789,7 @@ function recordLine() {
     if (position >= line.start - DUCK_MS) player.silence(true);
     reached = position - line.start;
     if (reached >= 0 && (started === null || reached < SETTLE_MS) && player.isPlaying()) {
-      started = voice.audio.currentTime - reached / 1000;
+      started = voice.audio().currentTime - reached / 1000;
     }
     booth.lyric.draw(position);
     drawWave(wave, line, booth.peaks, position);
@@ -782,7 +801,7 @@ function recordLine() {
     setPhase("idle");
   });
   voice.startCapture((peak) => {
-    if (started !== null) booth.peaks.push({ at: (voice.audio.currentTime - started) * 1000, peak });
+    if (started !== null) booth.peaks.push({ at: (voice.audio().currentTime - started) * 1000, peak });
   });
   $("notice").hidden = true;
   setPhase("recording");
@@ -810,7 +829,7 @@ async function saveTake(line, samples, previous) {
   try {
     await writeTake(line, { method: "PUT", body: voice.encodeWav(samples) });
     dub.takes.add(line.number);
-    const buffer = voice.audio.createBuffer(1, samples.length, voice.audio.sampleRate);
+    const buffer = voice.audio().createBuffer(1, samples.length, voice.audio().sampleRate);
     buffer.copyToChannel(samples, 0);
     dub.buffers.set(line.number, buffer);
     mine.peaks = peaksOf(samples, 120);
@@ -970,9 +989,11 @@ async function route() {
   if (here !== visit) return;
   try {
     if (!id) return await homeScreen(here);
-    if (!onStage) return scenesScreen();
-    await player.show(video);
-    if (here !== visit) return;
+    if (!onStage) {
+      player.warmUp(video);
+      return scenesScreen();
+    }
+    player.show(video);
     if (page === "record") await recordScreen(lines[index] ?? nextLine());
     else watchScreen(index === undefined ? null : Number(index));
   } catch (error) {
@@ -990,6 +1011,7 @@ player.listen({
 addEventListener("hashchange", route);
 function keyName({ key, code }) {
   if (/^[a-z]$/i.test(key)) return key.toLowerCase();
+  if (code === "Backquote") return "`";
   return code.startsWith("Key") ? code[3].toLowerCase() : key;
 }
 

@@ -93,6 +93,14 @@ class ServerTest(unittest.TestCase):
         reply = self.send(f"PUT /api/videos/{VIDEO}/lines/0 HTTP/1.1\r\nHost: localhost\r\nContent-Length: {len(body)}", body)
         self.assertIn(b" 400 ", reply)
 
+    def test_file_that_becomes_unreadable_is_reported_as_damaged(self):
+        self.server.RequestHandlerClass.listener = SimpleNamespace(progress={})
+        ask = lambda path: self.send(f"GET /api/videos{path} HTTP/1.1\r\nHost: localhost")
+        self.assertNotIn(b"data_corrupt", ask(""))
+        (self.store.root / VIDEO / "video.json").chmod(0)
+        self.assertIn(b"data_corrupt", ask(""))
+        self.assertIn(b"data_corrupt", ask(f"/{VIDEO}"))
+
     def test_foreign_host_is_refused(self):
         self.assertIn(b" 403 ", self.send("GET /api/videos HTTP/1.1\r\nHost: evil.example"))
         reply = self.send("GET /api/videos HTTP/1.1\r\nHost: localhost:8321")

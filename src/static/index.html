@@ -6,12 +6,16 @@
 <title>Dub Night Solo</title>
 <link rel="icon" href="data:,">
 <link rel="stylesheet" href="style.css">
+<link rel="modulepreload" href="player.js">
+<link rel="modulepreload" href="ownplayer.js">
+<link rel="modulepreload" href="voice.js">
+<link rel="modulepreload" href="wave.js">
 </head>
 <body>
 <header id="top"></header>
 <main>
 <section id="stage" hidden>
-<div id="frame"><div id="player"></div><video id="own" playsinline hidden></video></div>
+<div id="frame"><div id="youtube"><div id="player"></div></div><video id="own" playsinline hidden></video></div>
 <div id="controls"></div>
 </section>
 <section id="screen"></section>
