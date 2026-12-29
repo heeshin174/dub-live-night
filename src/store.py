@@ -67,11 +67,10 @@ class Store:
         return [f.parent.name for f in files]
 
     def load_video(self, video_id):
+        saved = self.video_json(video_id)
         try:
-            return json.loads((self.root / video_id / "video.json").read_text(encoding="utf-8"))
-        except FileNotFoundError:
-            return None
-        except (OSError, ValueError) as error:
+            return None if saved is None else json.loads(saved.decode())
+        except ValueError as error:
             raise CorruptVideo(video_id) from error
 
     def video_json(self, video_id):
@@ -79,13 +78,17 @@ class Store:
             return (self.root / video_id / "video.json").read_bytes()
         except FileNotFoundError:
             return None
+        except OSError as error:
+            raise CorruptVideo(video_id) from error
 
     def outline(self, video_id):
         try:
             stat = (self.root / video_id / "video.json").stat()
         except FileNotFoundError:
             return None
-        version = (stat.st_ino, stat.st_mtime_ns, stat.st_size)
+        except OSError as error:
+            raise CorruptVideo(video_id) from error
+        version = (stat.st_ino, stat.st_ctime_ns, stat.st_size)
         known = self.outlines.get(video_id)
         if known and known[0] == version:
             return known[1]

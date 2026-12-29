@@ -985,8 +985,7 @@ async function route() {
       player.warmUp(video);
       return scenesScreen();
     }
-    await player.show(video);
-    if (here !== visit) return;
+    player.show(video);
     if (page === "record") await recordScreen(lines[index] ?? nextLine());
     else watchScreen(index === undefined ? null : Number(index));
   } catch (error) {
