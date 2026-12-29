@@ -20,6 +20,7 @@ const QUIET_LEVEL = 25;
 const LISTEN_CHECK_MS = 2000;
 const ASK_MS = 5000;
 const READ_MS = 600;
+const TRACK_ID = /-[\w-]{11}$/;
 const TAB_KEYS = ["`", "1", "2", "3"];
 const MESSAGES = {
   bad_link: "That is not a video link.",
@@ -312,8 +313,9 @@ async function homeScreen(here) {
     if (submit.disabled) return;
     submit.disabled = true;
     submit.textContent = "Reading the link…";
+    const sent = link.value;
     try {
-      const body = JSON.stringify({ link: link.value, language: language.hidden ? null : language.value });
+      const body = JSON.stringify({ link: sent, language: language.hidden ? null : language.value });
       const { id, ready } = await api("/api/videos", { method: "POST", headers: { "Content-Type": "application/json" }, body });
       if (here !== visit) return;
       if (ready) location.hash = `#/${id}`;
@@ -322,7 +324,10 @@ async function homeScreen(here) {
         await refresh();
       }
     } catch (error) {
-      if (error.message === "choose_language") askLanguage(error.body.languages);
+      if (error.message === "choose_language") {
+        if (link.value !== sent) return;
+        askLanguage(error.body.languages);
+      }
       report(error);
     } finally {
       submit.disabled = false;
@@ -371,7 +376,8 @@ async function homeScreen(here) {
     h("p", { class: "storage" }, "Your takes are saved on the computer that runs this app."));
 }
 
-function languageName(code) {
+function languageName(track) {
+  const code = track.replace(TRACK_ID, "");
   try {
     return new Intl.DisplayNames(["en"], { type: "language" }).of(code);
   } catch {
