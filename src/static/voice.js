@@ -1,18 +1,23 @@
-export const audio = new AudioContext();
+let context = null;
+
+export function audio() {
+  context ??= new AudioContext();
+  return context;
+}
 
 let microphone = null;
 let chunks = null;
 let onLevel = () => {};
 
 export async function openMicrophone() {
-  await audio.resume();
+  await audio().resume();
   if (microphone) return;
   if (!navigator.mediaDevices) throw new Error("insecure_page");
-  await audio.audioWorklet.addModule("capture.js");
+  await audio().audioWorklet.addModule("capture.js");
   const stream = await navigator.mediaDevices.getUserMedia({ audio: { channelCount: 1 } });
-  microphone = new MediaStreamAudioSourceNode(audio, { mediaStream: stream });
+  microphone = new MediaStreamAudioSourceNode(audio(), { mediaStream: stream });
   stream.getAudioTracks()[0].addEventListener("ended", () => { microphone = null; });
-  const capture = new AudioWorkletNode(audio, "capture", { numberOfOutputs: 0, channelCount: 1, channelCountMode: "explicit" });
+  const capture = new AudioWorkletNode(audio(), "capture", { numberOfOutputs: 0, channelCount: 1, channelCountMode: "explicit" });
   capture.port.onmessage = ({ data }) => {
     if (!chunks) return;
     chunks.push(data);
@@ -31,8 +36,8 @@ export function cancelCapture() {
 }
 
 export function finishCapture(startTime, endTime) {
-  const first = Math.round(startTime * audio.sampleRate);
-  const samples = new Float32Array(Math.max(0, Math.round(endTime * audio.sampleRate) - first));
+  const first = Math.round(startTime * audio().sampleRate);
+  const samples = new Float32Array(Math.max(0, Math.round(endTime * audio().sampleRate) - first));
   let heard = 0;
   for (const chunk of chunks) {
     chunk.samples.forEach((value, i) => {
@@ -47,8 +52,8 @@ export function finishCapture(startTime, endTime) {
 }
 
 export function encodeWav(samples) {
-  const step = Math.max(1, Math.floor(audio.sampleRate / 22050));
-  const rate = Math.round(audio.sampleRate / step);
+  const step = Math.max(1, Math.floor(audio().sampleRate / 22050));
+  const rate = Math.round(audio().sampleRate / step);
   const count = Math.floor(samples.length / step);
   const view = new DataView(new ArrayBuffer(44 + count * 2));
   const text = (at, value) => [...value].forEach((c, i) => view.setUint8(at + i, c.charCodeAt(0)));
@@ -73,8 +78,8 @@ export function encodeWav(samples) {
 }
 
 export function playTake(buffer, offset) {
-  const source = new AudioBufferSourceNode(audio, { buffer });
-  source.connect(audio.destination);
-  source.start(audio.currentTime + Math.max(0, -offset), Math.max(0, offset));
+  const source = new AudioBufferSourceNode(audio(), { buffer });
+  source.connect(audio().destination);
+  source.start(audio().currentTime + Math.max(0, -offset), Math.max(0, offset));
   return source;
 }

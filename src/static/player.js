@@ -57,7 +57,7 @@ function createPlayer(videoId) {
 export async function show({ id, source }) {
   wanted = id;
   document.getElementById("own").hidden = source !== "file";
-  document.getElementById("player").hidden = source === "file";
+  document.getElementById("youtube").hidden = source === "file";
   if (source === "file") showOwn(id);
   else await showYouTube(id);
 }
@@ -74,14 +74,22 @@ function showOwn(id) {
   player = ownPlayer(element, listener.error);
 }
 
-async function showYouTube(videoId) {
-  document.getElementById("own").pause();
+export function warmUp({ id, source }) {
+  if (source !== "file") loadYouTube(id).catch(() => {});
+}
+
+function loadYouTube(videoId) {
   if (!loading) {
     cued = videoId;
     loading = loadApi().then(() => createPlayer(videoId));
     loading.catch(() => { loading = null; });
   }
-  await loading;
+  return loading;
+}
+
+async function showYouTube(videoId) {
+  document.getElementById("own").pause();
+  await loadYouTube(videoId);
   if (wanted !== videoId) return;
   if (player !== youtube) seek = null;
   player = youtube;

@@ -37,6 +37,7 @@ VIDEO_PATH = re.compile(rf"/api/videos/({VIDEO_ID.pattern})")
 LINE_PATH = re.compile(rf"/api/videos/({VIDEO_ID.pattern})/lines/(\d{{1,5}})")
 PLACE_PATH = re.compile(rf"/api/videos/({VIDEO_ID.pattern})/place/(\d{{1,5}})")
 MEDIA_PATH = re.compile(rf"/media/({VIDEO_ID.pattern})")
+JSON_KIND = "application/json; charset=utf-8"
 RANGE = re.compile(r"bytes=(\d*)-(\d*)")
 MEDIA_KINDS = {"mp4": "video/mp4", "m4v": "video/mp4", "mov": "video/mp4", "webm": "video/webm", "mkv": "video/webm"}
 PORT_SUFFIX = re.compile(r":\d+$")
@@ -136,22 +137,10 @@ def original_audio(store, video_id):
 
 def summary(store, video_id):
     try:
-        video = store.load_video(video_id)
+        outline = store.outline(video_id)
     except CorruptVideo:
         return {"id": video_id, "error": "data_corrupt", "takes": len(store.take_numbers(video_id))}
-    return {
-        "id": video_id,
-        "title": video["title"],
-        "source": video.get("source", "youtube"),
-        "duration": video["duration"],
-        "scenes": len(video["scenes"]),
-        "lines": count_lines(video),
-        "takes": len(store.take_numbers(video_id)),
-    }
-
-
-def count_lines(video):
-    return sum(len(scene["lines"]) for scene in video["scenes"])
+    return {"id": video_id, **outline, "takes": len(store.take_numbers(video_id))}
 
 
 def unfinished(store, listener):
@@ -221,13 +210,14 @@ class Handler(BaseHTTPRequestHandler):
             if path:
                 return self.send_media(path)
         if match := VIDEO_PATH.fullmatch(self.path):
-            video = self.require_video(match[1])
-            return self.send_json(200, {
-                **video,
+            self.require_outline(match[1])
+            now = json.dumps({
                 "takes": self.store.take_numbers(match[1]),
                 "wave": self.store.wave_path(match[1]).exists(),
                 "place": self.store.load_place(match[1]),
-            })
+            }).encode()
+            saved = self.require(self.store.video_json(match[1])).rstrip()
+            return self.send_body(200, JSON_KIND, saved[:-1] + b", " + now[1:])
         if match := TAKE_PATH.fullmatch(self.path):
             path = self.store.take_path(match[1], int(match[2]))
             if path.exists():
@@ -248,7 +238,7 @@ class Handler(BaseHTTPRequestHandler):
             raise Refused(415, "json_required")
         body = self.read_body(LINK_LIMIT)
         if match:
-            if self.require_video(match[1]).get("source") == "file":
+            if self.require_outline(match[1])["source"] == "file":
                 raise Refused(404, "not_found")
             return self.send_body(200, "audio/mp4", original_audio(self.store, match[1]))
         try:
@@ -265,7 +255,7 @@ class Handler(BaseHTTPRequestHandler):
         if match := WAVE_PATH.fullmatch(self.path):
             wave = self.read_body(WAVE_LIMIT)
             with audio_lock(match[1]), EDIT_LOCK:
-                if len(wave) != math.ceil(self.require_video(match[1])["duration"] / WAVE_STEP_MS):
+                if len(wave) != math.ceil(self.require_outline(match[1])["duration"] / WAVE_STEP_MS):
                     raise Refused(400, "bad_request")
                 self.store.save_wave(match[1], wave)
             return self.send_json(200, {"wave": True})
@@ -274,7 +264,7 @@ class Handler(BaseHTTPRequestHandler):
         if match := PLACE_PATH.fullmatch(self.path):
             line = int(match[2])
             with EDIT_LOCK:
-                if line >= count_lines(self.require_video(match[1])):
+                if line >= self.require_outline(match[1])["lines"]:
                     raise Refused(404, "not_found")
                 self.store.save_place(match[1], line)
             return self.send_json(200, {"place": line})
@@ -286,7 +276,7 @@ class Handler(BaseHTTPRequestHandler):
         if audio[:4] != b"RIFF" or audio[8:12] != b"WAVE":
             raise Refused(400, "wav_required")
         with EDIT_LOCK:
-            if line >= count_lines(self.require_video(match[1])):
+            if line >= self.require_outline(match[1])["lines"]:
                 raise Refused(404, "not_found")
             self.store.save_take(match[1], line, audio)
         self.send_json(200, {"line": line})
@@ -399,23 +389,28 @@ class Handler(BaseHTTPRequestHandler):
         if match := TAKE_PATH.fullmatch(self.path):
             line = int(match[2])
             with EDIT_LOCK:
-                if line >= count_lines(self.require_video(match[1])):
+                if line >= self.require_outline(match[1])["lines"]:
                     raise Refused(404, "not_found")
                 self.store.drop_take(match[1], line)
             return self.send_json(200, {"removed": line})
         match = AUDIO_PATH.fullmatch(self.path)
         if not match:
             raise Refused(404, "not_found")
-        self.require_video(match[1])
+        self.require_outline(match[1])
         with audio_lock(match[1]):
             self.store.drop_audio(match[1])
         self.send_json(200, {"audio": False})
 
     def require_video(self, video_id):
-        video = self.store.load_video(video_id)
-        if video is None:
+        return self.require(self.store.load_video(video_id))
+
+    def require_outline(self, video_id):
+        return self.require(self.store.outline(video_id))
+
+    def require(self, found):
+        if found is None:
             raise Refused(404, "not_found")
-        return video
+        return found
 
     def read_body(self, limit):
         length = self.headers.get("Content-Length", "")
@@ -429,7 +424,7 @@ class Handler(BaseHTTPRequestHandler):
         return body
 
     def send_json(self, status, body):
-        self.send_body(status, "application/json; charset=utf-8", json.dumps(body, ensure_ascii=False).encode())
+        self.send_body(status, JSON_KIND, json.dumps(body, ensure_ascii=False).encode())
 
     def send_body(self, status, kind, body):
         self.send_response(status)
