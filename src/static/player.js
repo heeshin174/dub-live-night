@@ -7,12 +7,17 @@ const GUESS_MS = 350;
 const CORRECTION_MS = 400;
 const LATE_REPORT_MS = 1000;
 const STARTED_STATES = [1, 2, 3];
+const CUED_STATE = 5;
 
 let player = null;
 let youtube = null;
 let wanted = null;
-let loading = null;
+let api = null;
 let cued = null;
+let lastCue = Promise.resolve();
+let cueAnswered = () => {};
+let attaching = null;
+let waiting = false;
 let anchor = { report: null, wall: 0 };
 let shown = 0;
 let seek = null;
@@ -38,28 +43,34 @@ function hideCaptions() {
 }
 
 function createPlayer(videoId) {
-  return new Promise((resolve) => {
-    youtube = new YT.Player("player", {
-      videoId,
-      width: "100%",
-      height: "100%",
-      playerVars: { controls: 0, disablekb: 1, playsinline: 1, rel: 0, iv_load_policy: 3, fs: 0 },
-      events: {
-        onReady: resolve,
-        onApiChange: hideCaptions,
-        onStateChange: hideCaptions,
-        onError: ({ data }) => listener.error(PLAYER_ERRORS[data] ?? "player_failed"),
+  youtube = new YT.Player("player", {
+    videoId,
+    width: "100%",
+    height: "100%",
+    playerVars: { controls: 0, disablekb: 1, playsinline: 1, rel: 0, iv_load_policy: 3, fs: 0 },
+    events: {
+      onReady: ({ target }) => { if (target.getPlayerState() === CUED_STATE) cueAnswered(); },
+      onApiChange: hideCaptions,
+      onStateChange({ data }) {
+        hideCaptions();
+        if (data === CUED_STATE) cueAnswered();
       },
-    });
+      onError({ data }) {
+        cueAnswered();
+        if (cued === wanted) listener.error(PLAYER_ERRORS[data] ?? "player_failed");
+      },
+    },
   });
 }
 
-export async function show({ id, source }) {
+export function show({ id, source }) {
   wanted = id;
+  seek = null;
+  waiting = false;
   document.getElementById("own").hidden = source !== "file";
-  document.getElementById("player").hidden = source === "file";
+  document.getElementById("youtube").hidden = source === "file";
   if (source === "file") showOwn(id);
-  else await showYouTube(id);
+  else showYouTube(id);
 }
 
 function showOwn(id) {
@@ -70,24 +81,56 @@ function showOwn(id) {
     element.src = address;
   }
   youtube?.pauseVideo?.();
-  seek = null;
   player = ownPlayer(element, listener.error);
 }
 
-async function showYouTube(videoId) {
-  document.getElementById("own").pause();
-  if (!loading) {
-    cued = videoId;
-    loading = loadApi().then(() => createPlayer(videoId));
-    loading.catch(() => { loading = null; });
+export function warmUp({ id, source }) {
+  wanted = id;
+  if (source !== "file") loadYouTube(id).catch(() => {});
+}
+
+function loadYouTube(videoId) {
+  lastCue = cueAfter(lastCue, videoId);
+  return lastCue;
+}
+
+async function cueAfter(earlier, videoId) {
+  await earlier.catch(() => {});
+  if (!api) {
+    api = loadApi();
+    api.catch(() => { api = null; });
   }
-  await loading;
-  if (wanted !== videoId) return;
-  if (player !== youtube) seek = null;
-  player = youtube;
-  if (cued !== videoId) {
-    cued = videoId;
-    player.cueVideoById(videoId);
+  await api;
+  if (wanted === videoId && cued !== videoId) await cue(videoId);
+}
+
+function cue(videoId) {
+  cued = videoId;
+  return new Promise((resolve) => {
+    cueAnswered = resolve;
+    if (youtube) youtube.cueVideoById(videoId);
+    else createPlayer(videoId);
+  });
+}
+
+function showYouTube(videoId) {
+  document.getElementById("own").pause();
+  player = null;
+  attach(videoId);
+}
+
+async function attach(videoId) {
+  if (attaching === videoId) return;
+  attaching = videoId;
+  try {
+    await loadYouTube(videoId);
+    if (wanted !== videoId) return;
+    player = youtube;
+    if (waiting) begin(seek.target);
+  } catch (error) {
+    if (wanted === videoId) listener.error(error.message);
+  } finally {
+    if (attaching === videoId) attaching = null;
   }
 }
 
@@ -96,8 +139,16 @@ function lastReport() {
 }
 
 export function playFrom(milliseconds, muted) {
-  silent = null;
-  silence(muted);
+  silent = muted;
+  if (player) return begin(milliseconds);
+  waiting = true;
+  seek = { target: milliseconds };
+  attach(wanted);
+}
+
+function begin(milliseconds) {
+  waiting = false;
+  applySilence();
   anchor.report = null;
   shown = milliseconds;
   seek = { target: milliseconds, before: lastReport(), since: performance.now(), left: !isPlaying() };
@@ -110,6 +161,7 @@ export function playFrom(milliseconds, muted) {
 }
 
 export function pause() {
+  waiting = false;
   player?.pauseVideo?.();
 }
 
@@ -120,12 +172,17 @@ export function isPlaying() {
 export function silence(muted) {
   if (silent === muted) return;
   silent = muted;
-  if (muted) player.mute();
+  applySilence();
+}
+
+function applySilence() {
+  if (!player) return;
+  if (silent) player.mute();
   else player.unMute();
 }
 
 export function isPaused() {
-  return !seek && player.getPlayerState() === 2;
+  return !seek && player?.getPlayerState() === 2;
 }
 
 export function isSeeking() {
@@ -133,10 +190,11 @@ export function isSeeking() {
 }
 
 export function hasEnded() {
-  return !seek && player.getPlayerState() === 0;
+  return !seek && player?.getPlayerState() === 0;
 }
 
 export function position() {
+  if (!player) return seek.target;
   const report = lastReport();
   if (seek) {
     const ahead = report - seek.target;

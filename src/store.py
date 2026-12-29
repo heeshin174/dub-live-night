@@ -14,6 +14,7 @@ class CorruptVideo(Exception):
 class Store:
     def __init__(self, root):
         self.root = root
+        self.outlines = {}
         root.mkdir(parents=True, exist_ok=True)
 
     def drop_unfinished(self):
@@ -66,12 +67,43 @@ class Store:
         return [f.parent.name for f in files]
 
     def load_video(self, video_id):
+        saved = self.video_json(video_id)
         try:
-            return json.loads((self.root / video_id / "video.json").read_text(encoding="utf-8"))
+            return None if saved is None else json.loads(saved.decode())
+        except ValueError as error:
+            raise CorruptVideo(video_id) from error
+
+    def video_json(self, video_id):
+        try:
+            return (self.root / video_id / "video.json").read_bytes()
         except FileNotFoundError:
             return None
-        except (OSError, ValueError) as error:
+        except OSError as error:
             raise CorruptVideo(video_id) from error
+
+    def outline(self, video_id):
+        try:
+            stat = (self.root / video_id / "video.json").stat()
+        except FileNotFoundError:
+            return None
+        except OSError as error:
+            raise CorruptVideo(video_id) from error
+        version = (stat.st_ino, stat.st_ctime_ns, stat.st_size)
+        known = self.outlines.get(video_id)
+        if known and known[0] == version:
+            return known[1]
+        video = self.load_video(video_id)
+        if video is None:
+            return None
+        outline = {
+            "title": video["title"],
+            "source": video.get("source", "youtube"),
+            "duration": video["duration"],
+            "scenes": len(video["scenes"]),
+            "lines": sum(len(scene["lines"]) for scene in video["scenes"]),
+        }
+        self.outlines[video_id] = (version, outline)
+        return outline
 
     def save_video(self, video):
         folder = self.root / video["id"]
