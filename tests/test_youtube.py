@@ -8,7 +8,7 @@ from youtube import ImportRefused, pick_track
 
 
 def voice(language, preference):
-    return {"language": language, "language_preference": preference}
+    return {"language": language, "language_preference": preference, "vcodec": "none", "acodec": "mp4a.40.2"}
 
 
 def asked(info):
@@ -35,6 +35,13 @@ class CaptionLanguageTest(unittest.TestCase):
         self.assertEqual(asked(unmarked), ("choose_language", ["ar", "en", "ko"]))
         self.assertEqual(pick_track(unmarked, "en"), ["en"])
         self.assertEqual(asked({"language": "en", "subtitles": {"ar": ["ar"]}}), ("choose_language", ["ar"]))
+
+    def test_language_guessed_from_captions_is_not_taken_for_the_voice(self):
+        picture_and_sound = {**voice("ar", -1), "vcodec": "avc1.42001E"}
+        for formats in ([], [picture_and_sound], [voice("ar", -1)]):
+            self.assertEqual(asked({**self.dubbed, "language": "ar", "formats": formats}), ("choose_language", ["ar", "en", "ko"]))
+        self.assertEqual(asked({"language": "en", "formats": [picture_and_sound], "automatic_captions": {"en-orig": ["en"]}}), ("choose_language", ["en"]))
+        self.assertEqual(pick_track({"language": "en", "formats": [voice("en", -1)], "automatic_captions": {"en-orig": ["en"]}}, None), ["en"])
 
 
 if __name__ == "__main__":

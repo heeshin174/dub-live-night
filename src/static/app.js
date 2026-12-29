@@ -27,7 +27,7 @@ const MESSAGES = {
   embed_blocked: "The owner does not allow this video to play outside YouTube. Try another one.",
   live_video: "Live videos have no finished captions. Try again after the stream is processed.",
   no_captions: "This video has no captions, so it cannot be split into lines.",
-  choose_language: "Choose the language spoken in the video.",
+  choose_language: "Choose the language spoken in the video. If it is not in the list, this video has no captions in it.",
   youtube_unreachable: "Could not reach YouTube. Check the connection and try again.",
   yt_dlp_missing: "yt-dlp is not installed on the server.",
   link_unavailable: "No video could be read from this link. The post may have no video, be private or need a login, or the site may not be supported.",
@@ -301,7 +301,12 @@ async function homeScreen(here) {
   const language = h("select", { name: "language", "aria-label": "Language spoken in the video", hidden: true });
   const submit = h("button", { class: "gold", type: "submit" }, "Make scenes");
   const form = h("form", { class: "import" }, link, language, submit);
-  link.oninput = () => { language.hidden = true; };
+  const askLanguage = (codes) => {
+    language.replaceChildren(h("option", { value: "", disabled: true, selected: true }, "Choose the language"), ...codes.map((code) => h("option", { value: code }, languageName(code))));
+    language.hidden = !codes.length;
+    language.required = !language.hidden;
+  };
+  link.oninput = () => askLanguage([]);
   form.onsubmit = async (event) => {
     event.preventDefault();
     if (submit.disabled) return;
@@ -317,10 +322,7 @@ async function homeScreen(here) {
         await refresh();
       }
     } catch (error) {
-      if (error.message === "choose_language") {
-        language.replaceChildren(...error.body.languages.map((code) => h("option", { value: code }, languageName(code))));
-        language.hidden = false;
-      }
+      if (error.message === "choose_language") askLanguage(error.body.languages);
       report(error);
     } finally {
       submit.disabled = false;

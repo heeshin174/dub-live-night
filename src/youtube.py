@@ -84,13 +84,14 @@ def base(language):
 
 
 def original_language(info, spoken):
-    voices = [f for f in info.get("formats") or [] if f.get("language")]
-    marked = [f["language"] for f in voices if (f.get("language_preference") or 0) >= ORIGINAL_VOICE]
+    voices = [f for f in info.get("formats") or [] if f.get("vcodec") == "none" and f.get("acodec") not in (None, "none")]
+    marked = [f["language"] for f in voices if f.get("language") and (f.get("language_preference") or 0) >= ORIGINAL_VOICE]
     if marked:
         return marked[0]
-    if len({base(f["language"]) for f in voices}) > 1:
+    languages = {base(f["language"]) for f in voices if f.get("language")} | {base(k) for k in spoken}
+    if not voices or len(languages) > 1:
         return None
-    return info.get("language") or (next(iter(spoken)) if len(spoken) == 1 else None)
+    return info.get("language") or next(iter(spoken), None)
 
 
 def pick_track(info, language):
