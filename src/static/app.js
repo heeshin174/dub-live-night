@@ -20,6 +20,7 @@ const QUIET_LEVEL = 25;
 const LISTEN_CHECK_MS = 2000;
 const ASK_MS = 5000;
 const READ_MS = 600;
+const TAB_KEYS = ["`", "1", "2", "3"];
 const MESSAGES = {
   bad_link: "That is not a video link.",
   video_unavailable: "YouTube does not offer this video. It may be private, removed or age-restricted.",
@@ -234,14 +235,15 @@ function tabs(step, scene) {
   return [
     h("span", { class: "title" }, video.title),
     h("nav", null,
-      tab("scenes", ["Scenes", "1"], `#/${video.id}`),
-      tab("record", ["Record", "2"], `#/${video.id}/record/${recordingLine().number}`),
-      tab("watch", ["Watch", "3"], watch, () => { if (location.hash === watch) route(); })),
+      tab("home", ["Home", TAB_KEYS[0]], "#/"),
+      tab("scenes", ["Scenes", TAB_KEYS[1]], `#/${video.id}`),
+      tab("record", ["Record", TAB_KEYS[2]], `#/${video.id}/record/${recordingLine().number}`),
+      tab("watch", ["Watch", TAB_KEYS[3]], watch, () => { if (location.hash === watch) route(); })),
   ];
 }
 
 function tabKeys() {
-  return Object.fromEntries([...document.querySelectorAll(".step")].map((tab, i) => [i + 1, () => tab.click()]));
+  return Object.fromEntries([...document.querySelectorAll(".step")].map((tab, i) => [TAB_KEYS[i], () => tab.click()]));
 }
 
 function nextLine() {
@@ -1002,6 +1004,7 @@ player.listen({
 addEventListener("hashchange", route);
 function keyName({ key, code }) {
   if (/^[a-z]$/i.test(key)) return key.toLowerCase();
+  if (code === "Backquote") return "`";
   return code.startsWith("Key") ? code[3].toLowerCase() : key;
 }
 
