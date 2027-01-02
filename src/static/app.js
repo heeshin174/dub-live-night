@@ -26,6 +26,7 @@ const TRACK_ID = /-[\w-]{11}$/;
 const TAB_KEYS = ["`", "1", "2", "3"];
 const PAGE_SIZE = 9;
 const COUNT_MS = 500;
+const MUTE_LEAD_MS = 1000;
 const HEARD_PEAK = 0.04;
 const HEARD_LATE_MS = 200;
 const DAILY_GOAL = 10;
@@ -54,6 +55,7 @@ const MESSAGES = {
   still_listening: "Whisper is still writing the lines of this video. Delete it when that is done.",
   not_found: "This video is no longer in the app. It may have been deleted.",
   no_speech: "No speech was found in this video.",
+  scores_corrupt: "The saved points are damaged, so nothing was changed. The server log names the file: restore it, or delete it to start its points again.",
   data_corrupt: "The saved file of this video is damaged.",
   insecure_page: "The browser only allows the microphone on localhost or HTTPS.",
   server_unreachable: "Could not reach the app server. Check that it is still running.",
@@ -302,6 +304,16 @@ function pager(count, page, turn) {
   };
 }
 
+function placePager(place, el) {
+  const held = place.contains(document.activeElement) ? [...place.querySelectorAll("button")].indexOf(document.activeElement) : -1;
+  const pageOf = () => place.querySelector("[aria-current='page']");
+  const before = pageOf()?.textContent;
+  place.replaceChildren(...(el ? [el] : []));
+  if (held < 0 || !el) return;
+  const same = pageOf().textContent === before ? place.querySelectorAll("button")[held] : null;
+  (same ?? pageOf()).focus();
+}
+
 function header(step, scene) {
   $("top").replaceChildren(
     h("a", { class: "logo", href: "#/" }, "DUB NIGHT ", h("b", null, "SOLO")),
@@ -439,7 +451,7 @@ async function homeScreen(here) {
       effects.rise([...grid.children]);
       if (heading.getBoundingClientRect().top < 0) heading.scrollIntoView();
     });
-    pages.replaceChildren(...(turning.el ? [turning.el] : []));
+    placePager(pages, turning.el);
     keys = { ...turning.keys };
     shown.filter((item) => !item.error && !("listening" in item)).forEach((item, i) => {
       const card = cards.get(JSON.stringify(item));
@@ -570,7 +582,7 @@ function scenesScreen() {
       if (grid.getBoundingClientRect().top < 0) grid.scrollIntoView();
     });
     grid.replaceChildren(...cards);
-    pages.replaceChildren(...(turning.el ? [turning.el] : []));
+    placePager(pages, turning.el);
     keys = { [TAB_KEYS[0]]: tabKeys()[TAB_KEYS[0]], ...turning.keys };
     cards.forEach((card, i) => { keys[i + 1] = () => card.querySelector(".pink").click(); });
     effects.rise(cards);
@@ -827,9 +839,9 @@ function verdict() {
   return [best === undefined ? "No score yet. Retake to get one." : `Best timing ${best} · ${gradeOf(best).name}`];
 }
 
-function nextCombo(line, score) {
+function nextCombo(line, score, retake) {
   const key = `${video.id}/${line.number}`;
-  if (combo.has(key)) return { count: combo.size, commit() {} };
+  if (retake || combo.has(key)) return { count: combo.size, commit() {} };
   if (!gradeOf(score).stars) return { count: 0, commit: () => combo.clear() };
   return { count: combo.size + 1, commit: () => combo.add(key) };
 }
@@ -862,6 +874,7 @@ function showCleared() {
     score === null
       ? h("span", null, `${unscored} earlier ${unscored === 1 ? "take has" : "takes have"} no score yet`)
       : h("span", null, starsOf(gradeOf(score).stars), ` Average ${score}`),
+    h("p", { class: "call" }, ...verdict()),
     h("div", { class: "row" }, watch, next));
   booth.board.append(booth.cleared);
   effects.pop(booth.cleared);
@@ -891,14 +904,12 @@ async function removeTake() {
   const mine = booth;
   const { line, peaks } = mine;
   const kept = takes;
-  const { scores } = video;
   kept.delete(line.number);
   mine.peaks = [];
   setPhase("deleting");
   try {
     await writeTake(line, { method: "DELETE" });
     kept.delete(line.number);
-    scores.delete(line.number);
     mine.result = null;
   } catch (error) {
     kept.add(line.number);
@@ -968,7 +979,9 @@ function recordLine() {
   booth.result = null;
   booth.lyric.clearHits();
   effects.stopConfetti();
-  effects.mute(true);
+  const from = Math.max(0, line.start - PREROLL_MS);
+  const muteNear = (position) => { if (position >= line.start - MUTE_LEAD_MS) effects.mute(true); };
+  muteNear(from);
   const { call, fit, hear, hits } = booth.lyric;
   let shown = "";
   let heardAt = -Infinity;
@@ -997,7 +1010,8 @@ function recordLine() {
     stop();
     if (samples) saveTake(line, samples, previous);
   };
-  start(Math.max(0, line.start - PREROLL_MS), (position) => {
+  start(from, (position) => {
+    muteNear(position);
     if (player.isPaused()) {
       notify("paused");
       return stop();
@@ -1050,7 +1064,7 @@ async function saveTake(line, samples, previous) {
   setPhase("saving");
   try {
     const score = scoreTake(samples, voice.audio().sampleRate, line, line.words, mine.lyric.fit());
-    const streak = nextCombo(line, score);
+    const streak = nextCombo(line, score, dub.takes.has(line.number));
     const saved = await writeTake(line, { method: "PUT", body: voice.encodeWav(samples) }, `?score=${score}&combo=${streak.count}`);
     streak.commit();
     won = { ...saved, score, combo: streak.count };
@@ -1068,7 +1082,7 @@ async function saveTake(line, samples, previous) {
   }
   mine.saving = null;
   mine.phase = "idle";
-  if (booth !== mine || dub.takes !== takes || $("stage").hidden) {
+  if (booth !== mine || dub.takes !== takes || $("stage").hidden || !mine.board.isConnected) {
     if (won) showGame(won.game);
     if (dub.takes === takes && booth.phase === "idle") setPhase("idle");
     return;

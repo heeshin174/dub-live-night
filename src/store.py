@@ -14,6 +14,10 @@ class CorruptVideo(Exception):
     pass
 
 
+class CorruptScores(Exception):
+    pass
+
+
 class Store:
     def __init__(self, root):
         self.root = root
@@ -149,9 +153,6 @@ class Store:
 
     def drop_take(self, video_id, line):
         self.take_path(video_id, line).unlink(missing_ok=True)
-        scores = self.load_scores(video_id)
-        if scores.pop(str(line), None) is not None:
-            write_json(self.scores_path(video_id), scores)
 
     def scores_path(self, video_id):
         return self.root / video_id / "scores.json"
@@ -167,11 +168,11 @@ class Store:
         if first:
             gain += COMBO_POINTS * min(max(combo - 1, 0), COMBO_LIMIT)
         scores[str(line)] = max(score, earlier)
-        write_json(self.scores_path(video_id), scores)
         days = self.load_days()
         today = days.setdefault(date.today().isoformat(), {"lines": 0, "points": 0})
         today["points"] += gain
         today["lines"] += first
+        write_json(self.scores_path(video_id), scores)
         write_json(self.days_path(), days)
         return {"best": scores[str(line)], "gain": gain, "game": self.game()}
 
@@ -197,9 +198,14 @@ class Store:
 
 def read_json(path):
     try:
-        return json.loads(path.read_text(encoding="utf-8"))
-    except (FileNotFoundError, ValueError):
+        content = json.loads(path.read_text(encoding="utf-8"))
+    except FileNotFoundError:
         return {}
+    except (OSError, ValueError) as error:
+        raise CorruptScores(path) from error
+    if not isinstance(content, dict):
+        raise CorruptScores(path)
+    return content
 
 
 def write_json(path, content):

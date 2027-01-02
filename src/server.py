@@ -15,7 +15,7 @@ from urllib.parse import parse_qs, urlsplit
 from links import download, fetch_link_info, link_id
 from listener import Listener, installed
 from scenes import build_lines, build_scenes, parse_words, spread
-from store import WAVE_STEP_MS, CorruptVideo, Store
+from store import WAVE_STEP_MS, CorruptScores, CorruptVideo, Store
 from youtube import VIDEO_ID, ImportRefused, fetch_audio, fetch_info, fetch_track, pick_track, video_id_from
 
 PROJECT = Path(__file__).resolve().parent.parent
@@ -192,6 +192,9 @@ class Handler(BaseHTTPRequestHandler):
         except CorruptVideo:
             traceback.print_exc()
             self.send_json(500, {"error": "data_corrupt"})
+        except CorruptScores:
+            traceback.print_exc()
+            self.send_json(500, {"error": "scores_corrupt"})
         except ConnectionError:
             self.close_connection = True
         except Exception:
@@ -289,8 +292,8 @@ class Handler(BaseHTTPRequestHandler):
         with EDIT_LOCK:
             if line >= self.require_outline(match[1])["lines"]:
                 raise Refused(404, "not_found")
-            self.store.save_take(match[1], line, audio)
             result = self.store.save_score(match[1], line, int(scored[1]), int(scored[2])) if scored else {}
+            self.store.save_take(match[1], line, audio)
         self.send_json(200, {"line": line, **result})
 
     def add_file(self):
