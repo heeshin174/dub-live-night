@@ -15,7 +15,7 @@ from urllib.parse import parse_qs, urlsplit
 from links import download, fetch_link_info, link_id
 from listener import Listener, installed
 from scenes import build_lines, build_scenes, parse_words, spread
-from store import WAVE_STEP_MS, CorruptVideo, Store
+from store import WAVE_STEP_MS, CorruptScores, CorruptVideo, Store
 from youtube import VIDEO_ID, ImportRefused, fetch_audio, fetch_info, fetch_track, pick_track, video_id_from
 
 PROJECT = Path(__file__).resolve().parent.parent
@@ -29,6 +29,8 @@ PAGES = {
     "/capture.js": ("capture.js", "text/javascript; charset=utf-8"),
     "/ownplayer.js": ("ownplayer.js", "text/javascript; charset=utf-8"),
     "/wave.js": ("wave.js", "text/javascript; charset=utf-8"),
+    "/score.js": ("score.js", "text/javascript; charset=utf-8"),
+    "/effects.js": ("effects.js", "text/javascript; charset=utf-8"),
 }
 TAKE_PATH = re.compile(rf"/api/videos/({VIDEO_ID.pattern})/takes/(\d{{1,5}})")
 AUDIO_PATH = re.compile(rf"/api/videos/({VIDEO_ID.pattern})/audio")
@@ -55,6 +57,7 @@ FILE_LIMIT = 20_000_000_000
 SPARE_DISK = 1_000_000_000
 PIECE = 1 << 20
 TEXT_LIMIT = 500
+SCORE_QUERY = re.compile(r"score=(\d{1,2}|100)&combo=([1-9]\d{0,4}|0)")
 
 
 class Refused(Exception):
@@ -143,6 +146,14 @@ def summary(store, video_id):
     return {"id": video_id, **outline, "takes": len(store.take_numbers(video_id))}
 
 
+def readable_scores(store, video_id):
+    try:
+        return store.load_scores(video_id)
+    except CorruptScores:
+        traceback.print_exc()
+        return None
+
+
 def unfinished(store, listener):
     for video_id in store.pending_ids():
         heard = listener.progress.get(video_id)
@@ -189,6 +200,9 @@ class Handler(BaseHTTPRequestHandler):
         except CorruptVideo:
             traceback.print_exc()
             self.send_json(500, {"error": "data_corrupt"})
+        except CorruptScores:
+            traceback.print_exc()
+            self.send_json(500, {"error": "scores_corrupt"})
         except ConnectionError:
             self.close_connection = True
         except Exception:
@@ -203,6 +217,8 @@ class Handler(BaseHTTPRequestHandler):
             with FILE_LOCK:
                 videos = [*unfinished(self.store, self.listener), *(summary(self.store, i) for i in self.store.video_ids())]
             return self.send_json(200, videos)
+        if self.path == "/api/game":
+            return self.send_json(200, self.store.game())
         if self.path == "/api/listener":
             return self.send_json(200, {"installed": installed(), "room": shutil.disk_usage(self.store.root).free - SPARE_DISK})
         if match := MEDIA_PATH.fullmatch(self.path):
@@ -215,6 +231,7 @@ class Handler(BaseHTTPRequestHandler):
                 "takes": self.store.take_numbers(match[1]),
                 "wave": self.store.wave_path(match[1]).exists(),
                 "place": self.store.load_place(match[1]),
+                "scores": readable_scores(self.store, match[1]),
             }).encode()
             saved = self.require(self.store.video_json(match[1])).rstrip()
             return self.send_body(200, JSON_KIND, saved[:-1] + b", " + now[1:])
@@ -268,9 +285,14 @@ class Handler(BaseHTTPRequestHandler):
                     raise Refused(404, "not_found")
                 self.store.save_place(match[1], line)
             return self.send_json(200, {"place": line})
-        match = TAKE_PATH.fullmatch(self.path)
+        path, _, query = self.path.partition("?")
+        match = TAKE_PATH.fullmatch(path)
         if not match:
             raise Refused(404, "not_found")
+        scored = SCORE_QUERY.fullmatch(query)
+        if query and not scored:
+            self.close_connection = True
+            raise Refused(400, "bad_request")
         audio = self.read_body(TAKE_LIMIT)
         line = int(match[2])
         if audio[:4] != b"RIFF" or audio[8:12] != b"WAVE":
@@ -278,8 +300,12 @@ class Handler(BaseHTTPRequestHandler):
         with EDIT_LOCK:
             if line >= self.require_outline(match[1])["lines"]:
                 raise Refused(404, "not_found")
-            self.store.save_take(match[1], line, audio)
-        self.send_json(200, {"line": line})
+            result = {}
+            if scored:
+                result = self.store.save_scored_take(match[1], line, audio, int(scored[1]), int(scored[2]))
+            else:
+                self.store.save_take(match[1], line, audio)
+        self.send_json(200, {"line": line, **result})
 
     def add_file(self):
         if self.headers.get_content_type() != "application/octet-stream":
