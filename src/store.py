@@ -2,9 +2,12 @@ import json
 import os
 import shutil
 import tempfile
+from datetime import date, timedelta
 
 WAVE_STEP_MS = 20
 UNFINISHED = ".upload"
+COMBO_POINTS = 5
+COMBO_LIMIT = 10
 
 
 class CorruptVideo(Exception):
@@ -146,6 +149,61 @@ class Store:
 
     def drop_take(self, video_id, line):
         self.take_path(video_id, line).unlink(missing_ok=True)
+        scores = self.load_scores(video_id)
+        if scores.pop(str(line), None) is not None:
+            write_json(self.scores_path(video_id), scores)
+
+    def scores_path(self, video_id):
+        return self.root / video_id / "scores.json"
+
+    def load_scores(self, video_id):
+        return read_json(self.scores_path(video_id))
+
+    def save_score(self, video_id, line, score, combo):
+        scores = self.load_scores(video_id)
+        earlier = scores.get(str(line), 0)
+        first = score > 0 and not earlier
+        gain = max(0, score - earlier)
+        if first:
+            gain += COMBO_POINTS * min(max(combo - 1, 0), COMBO_LIMIT)
+        scores[str(line)] = max(score, earlier)
+        write_json(self.scores_path(video_id), scores)
+        days = self.load_days()
+        today = days.setdefault(date.today().isoformat(), {"lines": 0, "points": 0})
+        today["points"] += gain
+        today["lines"] += first
+        write_json(self.days_path(), days)
+        return {"best": scores[str(line)], "gain": gain, "game": self.game()}
+
+    def days_path(self):
+        return self.root / "days.json"
+
+    def load_days(self):
+        return read_json(self.days_path())
+
+    def game(self):
+        days = self.load_days()
+        today = date.today()
+        last = today if today.isoformat() in days else today - timedelta(days=1)
+        streak = 0
+        while (last - timedelta(days=streak)).isoformat() in days:
+            streak += 1
+        return {
+            "points": sum(day["points"] for day in days.values()),
+            "today": days.get(today.isoformat(), {"lines": 0})["lines"],
+            "streak": streak,
+        }
+
+
+def read_json(path):
+    try:
+        return json.loads(path.read_text(encoding="utf-8"))
+    except (FileNotFoundError, ValueError):
+        return {}
+
+
+def write_json(path, content):
+    write_atomically(path, json.dumps(content).encode())
 
 
 def write_atomically(path, content):

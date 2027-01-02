@@ -29,6 +29,8 @@ PAGES = {
     "/capture.js": ("capture.js", "text/javascript; charset=utf-8"),
     "/ownplayer.js": ("ownplayer.js", "text/javascript; charset=utf-8"),
     "/wave.js": ("wave.js", "text/javascript; charset=utf-8"),
+    "/score.js": ("score.js", "text/javascript; charset=utf-8"),
+    "/effects.js": ("effects.js", "text/javascript; charset=utf-8"),
 }
 TAKE_PATH = re.compile(rf"/api/videos/({VIDEO_ID.pattern})/takes/(\d{{1,5}})")
 AUDIO_PATH = re.compile(rf"/api/videos/({VIDEO_ID.pattern})/audio")
@@ -55,6 +57,7 @@ FILE_LIMIT = 20_000_000_000
 SPARE_DISK = 1_000_000_000
 PIECE = 1 << 20
 TEXT_LIMIT = 500
+SCORE_QUERY = re.compile(r"score=(\d{1,2}|100)&combo=([1-9]\d{0,4}|0)")
 
 
 class Refused(Exception):
@@ -203,6 +206,8 @@ class Handler(BaseHTTPRequestHandler):
             with FILE_LOCK:
                 videos = [*unfinished(self.store, self.listener), *(summary(self.store, i) for i in self.store.video_ids())]
             return self.send_json(200, videos)
+        if self.path == "/api/game":
+            return self.send_json(200, self.store.game())
         if self.path == "/api/listener":
             return self.send_json(200, {"installed": installed(), "room": shutil.disk_usage(self.store.root).free - SPARE_DISK})
         if match := MEDIA_PATH.fullmatch(self.path):
@@ -215,6 +220,7 @@ class Handler(BaseHTTPRequestHandler):
                 "takes": self.store.take_numbers(match[1]),
                 "wave": self.store.wave_path(match[1]).exists(),
                 "place": self.store.load_place(match[1]),
+                "scores": self.store.load_scores(match[1]),
             }).encode()
             saved = self.require(self.store.video_json(match[1])).rstrip()
             return self.send_body(200, JSON_KIND, saved[:-1] + b", " + now[1:])
@@ -268,9 +274,14 @@ class Handler(BaseHTTPRequestHandler):
                     raise Refused(404, "not_found")
                 self.store.save_place(match[1], line)
             return self.send_json(200, {"place": line})
-        match = TAKE_PATH.fullmatch(self.path)
+        path, _, query = self.path.partition("?")
+        match = TAKE_PATH.fullmatch(path)
         if not match:
             raise Refused(404, "not_found")
+        scored = SCORE_QUERY.fullmatch(query)
+        if query and not scored:
+            self.close_connection = True
+            raise Refused(400, "bad_request")
         audio = self.read_body(TAKE_LIMIT)
         line = int(match[2])
         if audio[:4] != b"RIFF" or audio[8:12] != b"WAVE":
@@ -279,7 +290,8 @@ class Handler(BaseHTTPRequestHandler):
             if line >= self.require_outline(match[1])["lines"]:
                 raise Refused(404, "not_found")
             self.store.save_take(match[1], line, audio)
-        self.send_json(200, {"line": line})
+            result = self.store.save_score(match[1], line, int(scored[1]), int(scored[2])) if scored else {}
+        self.send_json(200, {"line": line, **result})
 
     def add_file(self):
         if self.headers.get_content_type() != "application/octet-stream":
