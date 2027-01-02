@@ -146,6 +146,14 @@ def summary(store, video_id):
     return {"id": video_id, **outline, "takes": len(store.take_numbers(video_id))}
 
 
+def readable_scores(store, video_id):
+    try:
+        return store.load_scores(video_id)
+    except CorruptScores:
+        traceback.print_exc()
+        return None
+
+
 def unfinished(store, listener):
     for video_id in store.pending_ids():
         heard = listener.progress.get(video_id)
@@ -223,7 +231,7 @@ class Handler(BaseHTTPRequestHandler):
                 "takes": self.store.take_numbers(match[1]),
                 "wave": self.store.wave_path(match[1]).exists(),
                 "place": self.store.load_place(match[1]),
-                "scores": self.store.load_scores(match[1]),
+                "scores": readable_scores(self.store, match[1]),
             }).encode()
             saved = self.require(self.store.video_json(match[1])).rstrip()
             return self.send_body(200, JSON_KIND, saved[:-1] + b", " + now[1:])
@@ -292,8 +300,11 @@ class Handler(BaseHTTPRequestHandler):
         with EDIT_LOCK:
             if line >= self.require_outline(match[1])["lines"]:
                 raise Refused(404, "not_found")
-            result = self.store.save_score(match[1], line, int(scored[1]), int(scored[2])) if scored else {}
-            self.store.save_take(match[1], line, audio)
+            result = {}
+            if scored:
+                result = self.store.save_scored_take(match[1], line, audio, int(scored[1]), int(scored[2]))
+            else:
+                self.store.save_take(match[1], line, audio)
         self.send_json(200, {"line": line, **result})
 
     def add_file(self):

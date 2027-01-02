@@ -42,13 +42,28 @@ class ScoresTest(unittest.TestCase):
         self.record(OLD, 50)
         for path in (self.store.scores_path(VIDEO), self.store.days_path()):
             good = path.read_bytes()
-            for damaged in (good[:-3], b"[]", b"\xff"):
+            for damaged in (good[:-3], b"[]", b"\xff", b'{"2027-01-01": null}'):
                 path.write_bytes(damaged)
                 self.assertEqual(self.record(NEW, 80), {"error": "scores_corrupt"})
                 self.assertEqual(path.read_bytes(), damaged)
                 self.assertEqual(self.store.take_path(VIDEO, 0).read_bytes(), OLD)
             path.write_bytes(good)
         self.assertEqual(self.record(NEW, 80)["game"]["points"], 80)
+
+    def test_video_opens_while_its_scores_are_damaged(self):
+        self.record(OLD, 50)
+        self.store.scores_path(VIDEO).write_bytes(b"{")
+        opened = self.ask("GET", f"/api/videos/{VIDEO}")
+        self.assertEqual((opened.get("takes"), opened.get("scores")), ([0], None))
+
+    def test_take_that_cannot_be_saved_pays_nothing(self):
+        self.record(OLD, 50)
+        folder = self.store.take_path(VIDEO, 0).parent
+        folder.chmod(0o555)
+        self.assertIn("error", self.record(NEW, 90))
+        folder.chmod(0o755)
+        self.assertEqual(self.ask("GET", "/api/game")["points"], 50)
+        self.assertEqual(self.record(NEW, 90)["gain"], 40)
 
     def test_a_line_recorded_again_after_deleting_it_is_not_paid_twice(self):
         self.record(OLD, 80)

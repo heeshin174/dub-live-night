@@ -96,7 +96,7 @@ let visit = 0;
 let tabbing = false;
 let game = null;
 let homePage = 0;
-const combo = new Set();
+let combo = 0;
 const status = h("div", { class: "status", hidden: true });
 
 function h(tag, props, ...children) {
@@ -305,13 +305,13 @@ function pager(count, page, turn) {
 }
 
 function placePager(place, el) {
-  const held = place.contains(document.activeElement) ? [...place.querySelectorAll("button")].indexOf(document.activeElement) : -1;
+  const held = place.contains(document.activeElement) ? document.activeElement.textContent : null;
   const pageOf = () => place.querySelector("[aria-current='page']");
   const before = pageOf()?.textContent;
   place.replaceChildren(...(el ? [el] : []));
-  if (held < 0 || !el) return;
-  const same = pageOf().textContent === before ? place.querySelectorAll("button")[held] : null;
-  (same ?? pageOf()).focus();
+  if (held === null || !el) return;
+  const same = pageOf().textContent === before ? [...place.querySelectorAll("button:enabled")].find((button) => button.textContent === held) : null;
+  (same ?? pageOf()).focus({ preventScroll: true });
 }
 
 function header(step, scene) {
@@ -839,11 +839,9 @@ function verdict() {
   return [best === undefined ? "No score yet. Retake to get one." : `Best timing ${best} · ${gradeOf(best).name}`];
 }
 
-function nextCombo(line, score, retake) {
-  const key = `${video.id}/${line.number}`;
-  if (retake || combo.has(key)) return { count: combo.size, commit() {} };
-  if (!gradeOf(score).stars) return { count: 0, commit: () => combo.clear() };
-  return { count: combo.size + 1, commit: () => combo.add(key) };
+function nextCombo(earlier, score) {
+  if (earlier > 0) return combo;
+  return gradeOf(score).stars ? combo + 1 : 0;
 }
 
 function celebrate({ score, combo: count, game: state }, cleared) {
@@ -1064,10 +1062,10 @@ async function saveTake(line, samples, previous) {
   setPhase("saving");
   try {
     const score = scoreTake(samples, voice.audio().sampleRate, line, line.words, mine.lyric.fit());
-    const streak = nextCombo(line, score, dub.takes.has(line.number));
-    const saved = await writeTake(line, { method: "PUT", body: voice.encodeWav(samples) }, `?score=${score}&combo=${streak.count}`);
-    streak.commit();
-    won = { ...saved, score, combo: streak.count };
+    const count = nextCombo(scores.get(line.number), score);
+    const saved = await writeTake(line, { method: "PUT", body: voice.encodeWav(samples) }, `?score=${score}&combo=${count}`);
+    combo = count;
+    won = { ...saved, score, combo: count };
     cleared = !dub.takes.has(line.number) && mine.scene.lines.every((l) => l === line || dub.takes.has(l.number));
     dub.takes.add(line.number);
     scores.set(line.number, saved.best);
@@ -1154,8 +1152,9 @@ async function openVideo(id, here, onStage) {
   await Promise.all([placeSaved, takeSaved]);
   const loaded = await api(`/api/videos/${id}`);
   if (here !== visit) return;
+  if (!loaded.scores) notify("scores_corrupt");
   video = loaded;
-  video.scores = new Map(Object.entries(loaded.scores).map(([line, score]) => [Number(line), score]));
+  video.scores = new Map(Object.entries(loaded.scores ?? {}).map(([line, score]) => [Number(line), score]));
   lines = video.scenes.flatMap((scene) => scene.lines);
   video.scenes.forEach((scene, index) => scene.lines.forEach((line) => { line.scene = index; }));
   lines.forEach((line, number) => { line.number = number; });

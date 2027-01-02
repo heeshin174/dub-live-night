@@ -33,14 +33,14 @@ The first video also downloads a speech model from Hugging Face (small 464 MB, b
 ## Game
 
 - While you record, a word turns green when the microphone hears sound during it. After the take is saved you get a timing score from 0 to 100: Perfect from 90, Great from 75, Good from 50, else Miss.
-- Points: a line gives its score once, and a better retake gives the difference. New lines in a row with Good or better build a combo, which adds 5 points per step, 50 at most, to a line scored for the first time. A Miss on a new line ends the combo; a retake neither builds nor ends it. Reloading the page ends it too.
+- Points: a line gives its score once, and a better retake gives the difference. Lines scored for the first time build a combo while they are Good or better, and each step adds 5 points, 50 at most. A Miss on such a line ends the combo. Recording a line that already has points neither builds nor ends it, also after its take was deleted. Reloading the page ends it too.
 - Dubbing the last missing line of a scene clears it. Once every line has a score, the scene gets 0 to 3 stars for the average.
 - The top bar shows the level, the lines scored for the first time today (goal: 10) and the days in a row with a saved take.
 
 ## Decisions
 
 - **The score is timing only.** It compares when you speak with when the words are spoken, and leaves out up to 0.2 s of delay. It does not hear pronunciation or wrong words, so humming in time also scores high. Silence and steady noise give 0. On 24 takes recorded before the score existed (2027-01-02), 6 were Perfect, 9 Great, 4 Good and 5 Miss, 4 of them recordings with no voice.
-- **The best score of a line is kept** in `scores.json` beside its takes, even after a worse retake or when the take is deleted, so recording a deleted line again does not pay twice. When `scores.json` or `data/days.json` is damaged, no scored take is saved until the file is restored or deleted, so nothing is overwritten. Points per day are in `data/days.json` and stay when a video is deleted.
+- **The best score of a line is kept** in `scores.json` beside its takes, even after a worse retake or when the take is deleted, so recording a deleted line again does not pay twice. When `scores.json` or `data/days.json` is damaged, no scored take is saved until the file is restored or deleted, so nothing is overwritten; the video still opens, without its scores. Points per day are in `data/days.json` and stay when a video is deleted.
 - **Sound effects are made in the browser and are silent from 1 second before the line until the recording ends,** or from the press when less than that is left, so they stay out of the take.
 
 - **YouTube's player, only the sound is downloaded.** The picture and sound you hear come from YouTube's player. The app downloads the audio once per video, makes the wave of the original in the browser while nothing is playing or recording, 10 seconds of sound at a time to save memory, saves it (`wave.bin`, one loudness byte per 20 ms) and then deletes the audio. Until the wave is saved the audio stays in `data/`, so a reload does not download it again. No ffmpeg needed. The cost: the whole soundtrack, music included, is silent during your lines, and videos that block embedding cannot be used.

@@ -3,6 +3,7 @@ import os
 import shutil
 import tempfile
 from datetime import date, timedelta
+from pathlib import Path
 
 WAVE_STEP_MS = 20
 UNFINISHED = ".upload"
@@ -158,9 +159,9 @@ class Store:
         return self.root / video_id / "scores.json"
 
     def load_scores(self, video_id):
-        return read_json(self.scores_path(video_id))
+        return read_points(self.scores_path(video_id), lambda score: isinstance(score, int))
 
-    def save_score(self, video_id, line, score, combo):
+    def save_scored_take(self, video_id, line, audio, score, combo):
         scores = self.load_scores(video_id)
         earlier = scores.get(str(line), 0)
         first = score > 0 and not earlier
@@ -172,15 +173,18 @@ class Store:
         today = days.setdefault(date.today().isoformat(), {"lines": 0, "points": 0})
         today["points"] += gain
         today["lines"] += first
-        write_json(self.scores_path(video_id), scores)
-        write_json(self.days_path(), days)
+        write_together({
+            self.take_path(video_id, line): audio,
+            self.scores_path(video_id): json.dumps(scores).encode(),
+            self.days_path(): json.dumps(days).encode(),
+        })
         return {"best": scores[str(line)], "gain": gain, "game": self.game()}
 
     def days_path(self):
         return self.root / "days.json"
 
     def load_days(self):
-        return read_json(self.days_path())
+        return read_points(self.days_path(), lambda day: isinstance(day, dict) and all(isinstance(day.get(part), int) for part in ("lines", "points")))
 
     def game(self):
         days = self.load_days()
@@ -196,28 +200,33 @@ class Store:
         }
 
 
-def read_json(path):
+def read_points(path, valid):
     try:
         content = json.loads(path.read_text(encoding="utf-8"))
     except FileNotFoundError:
         return {}
     except (OSError, ValueError) as error:
         raise CorruptScores(path) from error
-    if not isinstance(content, dict):
+    if not isinstance(content, dict) or not all(map(valid, content.values())):
         raise CorruptScores(path)
     return content
 
 
-def write_json(path, content):
-    write_atomically(path, json.dumps(content).encode())
-
-
 def write_atomically(path, content):
-    handle, temporary = tempfile.mkstemp(dir=path.parent, suffix=".tmp")
+    write_together({path: content})
+
+
+def write_together(contents):
+    ready = {}
     try:
-        with os.fdopen(handle, "wb") as file:
-            file.write(content)
-        os.replace(temporary, path)
+        for path, content in contents.items():
+            handle, temporary = tempfile.mkstemp(dir=path.parent, suffix=".tmp")
+            ready[temporary] = path
+            with os.fdopen(handle, "wb") as file:
+                file.write(content)
+        for temporary, path in ready.items():
+            os.replace(temporary, path)
     except BaseException:
-        os.unlink(temporary)
+        for temporary in ready:
+            Path(temporary).unlink(missing_ok=True)
         raise
